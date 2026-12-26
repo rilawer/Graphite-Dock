@@ -51,7 +51,7 @@ struct Panel {
     Painter painter;
     Status status;
     ULONGLONG deviceAt{};
-    int visible{};
+    int visible{},pending=none;
     POINT start{};
     bool dragging{};
     int hidden() const {return size()-visible;}
@@ -126,7 +126,7 @@ struct Panel {
         const int more=std::max(1,(extra+columns-1)/columns)*unit+footer;
         const int slots=visible+3+(status.mic?1:0);
         const int width=2*pad+slots*unit+px(126);
-        const int height=pad*2+unit+(open?more+pad:0);
+        const int height=pad*2+unit+(open?more+4*pad:0);
         const int bottom=height-pad-unit;
         cells.clear();
         auto cell=[&](int key,int x,int y,int span) {
@@ -144,8 +144,8 @@ struct Panel {
         for(int i=0;i<extra;++i)
             cell(visible+first(page)+i,left+(i%columns)*unit,pad+i/columns*unit,unit);
         if(footer) {
-            cell(prev,pad,pad+more-unit,unit);
-            cell(next,width-pad-unit,pad+more-unit,unit);
+            cell(prev,left,pad+more-unit,unit);
+            cell(next,left+4*unit,pad+more-unit,unit);
         }
         int right=m.rcMonitor.right-gap,low=m.rcMonitor.bottom-gap;
         RECT rect{right-width,low-height,right,low},overlap{};
@@ -157,6 +157,18 @@ struct Panel {
         RECT old{};
         GetWindowRect(window,&old);
         if(!EqualRect(&rect,&old) || !IsWindowVisible(window)) {
+            if(open) {
+                const int radius=px(24);
+                const int gridWidth=columns*unit+2*pad;
+                const int gridLeft=(width-gridWidth)/2;
+                HRGN region=CreateRoundRectRgn(0,bottom-pad,width+1,height+1,radius,radius);
+                HRGN grid=CreateRoundRectRgn(gridLeft,0,gridLeft+gridWidth+1,more+2*pad+1,radius,radius);
+                if(region && grid) {
+                    CombineRgn(region,region,grid,RGN_OR);
+                    if(!SetWindowRgn(window,region,FALSE)) DeleteObject(region);
+                } else if(region) DeleteObject(region);
+                if(grid) DeleteObject(grid);
+            } else SetWindowRgn(window,nullptr,FALSE);
             UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
 #ifndef GRAPHITE_TRAY_TEST
             flags|=SWP_SHOWWINDOW;
@@ -219,7 +231,7 @@ struct Panel {
                            open?L"\uE70D":L"\uE70E";
                 text(r,glyph,symbols,graphite::ink);
                 if(c.key==prev) {
-                    r.left=r.right;r.right=area.right-px(5)-px(34);
+                    r.left=r.right;r.right=r.left+3*px(34);
                     text(r,std::to_wstring(page+1)+L" / "+std::to_wstring(pages(hidden())),label,graphite::muted);
                 }
             }
@@ -229,9 +241,6 @@ struct Panel {
                 RECT empty{px(4),px(5),area.right-px(4),px(39)};
                 text(empty,size()?L"Других значков нет":L"Значки не найдены",label,graphite::muted);
             }
-            RECT line{px(9),area.bottom-px(5)-px(34)-px(3),area.right-px(9),area.bottom-px(5)-px(34)-px(3)+1};
-            SetDCBrushColor(dc,graphite::rule);
-            FillRect(dc,&line,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         }
         SelectObject(dc,oldFont);
         SelectObject(dc,pen);
@@ -264,7 +273,12 @@ struct Panel {
         SetTimer(window,5,2800,nullptr);
 #endif
     }
+    void cancelClick() {
+        KillTimer(window,6);
+        pending=none;
+    }
     void click(int key,bool right,bool twice=false) {
+        cancelClick();
         if(key==none) return;
         if(key==expand && right) {
             clearHover();
@@ -319,7 +333,7 @@ struct Panel {
 #endif
         if(status!=old) InvalidateRect(window,nullptr,FALSE);
         // Keep the target under the pointer stable until the gesture ends.
-        if(scan && scan->ready && down==none && hot<0) {
+        if(scan && scan->ready && pending==none && down==none && hot<0) {
             diagnose(*scan,initial);
             initial=false;
             if(scan->success && (!scan->items.empty() || items.empty() || items.front().pid)) {
@@ -341,7 +355,7 @@ struct Panel {
         if(action) action->cancelled=true;
         action.reset();scan.reset();
         items.clear();cells.clear();
-        painter={};buffer.reset();deviceAt=0;visible=0;dragging=false;
+        pending=none;painter={};buffer.reset();deviceAt=0;visible=0;dragging=false;
         open=false;page=0;refreshAt=0;down=none;
         window=dock=nullptr;
     }
@@ -398,6 +412,10 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_TIMER:
+        if(w==6) {
+            if(p.pending>=0) p.click(p.pending,false);
+            return 0;
+        }
         if(w==5){KillTimer(hwnd,5);p.clearHover();return 0;}
         if(w==resultTimer) {p.pollAction();return 0;}
         if(w==4) {
@@ -424,7 +442,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         }
         [[fallthrough]];
     case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:
-        p.start=point;p.dragging=false;
+        p.cancelClick();p.start=point;p.dragging=false;
         p.down=p.hit(point);
         SetCapture(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE);
@@ -444,7 +462,12 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
                 p.move(key,target,target>=0?target<p.visible:target==expand?key>=p.visible:false);
             return 0;
         }
-        if(p.hit(point)==key) p.click(key,msg==WM_RBUTTONUP);
+        if(p.hit(point)==key) {
+            if(key>=0 && msg==WM_LBUTTONUP) {
+                p.pending=key;
+                if(!SetTimer(hwnd,6,GetDoubleClickTime(),nullptr)) p.click(key,false);
+            } else p.click(key,msg==WM_RBUTTONUP);
+        }
         return 0;
     }
     case WM_MOUSEWHEEL:

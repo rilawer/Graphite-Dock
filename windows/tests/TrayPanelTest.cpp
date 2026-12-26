@@ -56,32 +56,46 @@ void exercise(HWND owner) {
         MSG msg{};
         return PeekMessageW(&msg,owner,tray::requestNative,tray::requestNative,PM_REMOVE)!=FALSE;
     };
-    auto small=render();
+    auto collapsedHeight=render();
     auto before=actions;
     click(0,0);
-    assert(render()>small && !native());
+    assert(render()>collapsedHeight && !native());
     if(count>3) {
         RECT r{};
         GetClientRect(panel,&r);
         auto send=[&](int x,int y,bool context) {
             SendMessageW(panel,context?WM_RBUTTONDOWN:WM_LBUTTONDOWN,0,MAKELPARAM(x,y));
             SendMessageW(panel,context?WM_RBUTTONUP:WM_LBUTTONUP,0,MAKELPARAM(x,y));
+            SendMessageW(panel,WM_TIMER,6,0);
             tray::sync(owner,true,{});
         };
         auto px=[&](int n){return MulDiv(n,GetDpiForWindow(panel),96);};
-        send(r.right-px(22),px(158),false);
+        send(r.right/2+px(68),px(158),false);
         send(r.right/2-px(68),px(22),true);
         assert(right && last==L"21" && actions==before+1 && !native());
-        assert(render()>small);
+        assert(render()>collapsedHeight);
         succeed=false;
         send(px(56),r.bottom-px(22),false);
         assert(!right && last==L"0" && actions==before+2 && !native());
         succeed=true;
+        auto drag=[&](int fromX,int fromY){
+            SendMessageW(panel,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(fromX,fromY));
+            auto arrow=MAKELPARAM(px(22),r.bottom-px(22));
+            SendMessageW(panel,WM_MOUSEMOVE,MK_LBUTTON,arrow);
+            SendMessageW(panel,WM_LBUTTONUP,0,arrow);
+        };
+        drag(px(56),r.bottom-px(22));
+        RECT changed{};
+        GetClientRect(panel,&changed);
+        assert(changed.right<r.right && actions==before+2 && !native());
+        drag(changed.right/2-px(68),px(22));
+        GetClientRect(panel,&changed);
+        assert(changed.right==r.right && actions==before+2 && !native());
         send(px(22),r.bottom-px(22),false);
     } else {
-        click(0,1);
+        click(0,2);
     }
-    assert(render()==small && !native());
+    assert(render()==collapsedHeight && !native());
     tray::sync(owner,false,{});
     assert(!IsWindow(panel));
 }
