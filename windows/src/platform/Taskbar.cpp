@@ -131,6 +131,12 @@ int guard(const wchar_t* parentId) {
     }
 }
 
+bool restoreNative() {
+    // Explicit recovery command only. This also handles terminating the
+    // whole process tree, where neither participant can run cleanup.
+    const HWND w=primary();
+    return w && (IsWindowVisible(w) || ShowWindowAsync(w,SW_SHOWNOACTIVATE));
+}
 bool enabled(){return process.value!=nullptr;}
 bool revealed(){return signals.show.signalled();}
 bool hidden(){return enabled() && !revealed() && signals.owned.signalled();}

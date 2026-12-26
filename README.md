@@ -1,8 +1,16 @@
 # Graphite Dock for Windows 11
 
-**0.29.3 · Windows 11 x64 · C++20**
+**0.30.0 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
+
+## Taskbar replacement (experimental)
+
+In the Russian settings, choose **Общие → Заменить панель задач Windows → Применить**. The option is off by default. Only the primary taskbar is affected. Explorer continues to run, and maximized apps may retain the reserved strip at the bottom of the display.
+
+- Press **Ctrl+Alt+T** to toggle the native Windows taskbar and tray. Use the same shortcut again after using the tray. The dock context menu also offers this action.
+- Press **Ctrl+Alt+F11** to restore the taskbar and turn replacement off. A second GraphiteDock.exe process handles emergency recovery independently of the dock UI. Exiting the dock normally restores the taskbar while keeping your preference for the next launch.
+- If both processes were stopped, use the Start menu recovery shortcut or run `GraphiteDock.exe --restore-taskbar`. Details and limitations are in the [Russian guide](docs/GUIDE.ru.md).
 
 ## Install
 
@@ -35,7 +43,7 @@ Keep the resource folders beside the executable. Settings and pinned apps live i
 
 ## Testing
 
-The Windows workflow builds the app and runs 13 tests. Validate live thumbnails, media controls and display scaling on an interactive Windows desktop. To run the portable logic tests on other platforms with a C++20 compiler, use
+The Windows workflow builds the app and runs 14 tests. Validate live thumbnails, media controls and display scaling on an interactive Windows desktop. To run the portable logic tests on other platforms with a C++20 compiler, use
 
 ```sh
 cmake -S windows -B build-tests -DCMAKE_BUILD_TYPE=Release

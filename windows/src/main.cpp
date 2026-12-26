@@ -337,6 +337,7 @@ static fs::path g_configRoot;
 static bool g_comInitialized{};
 static UINT g_taskbarCreatedMessage{};
 static constexpr UINT kTrayCallbackMessage = WM_APP + 0x45;
+static constexpr UINT kRestoreTaskbarMessage = WM_APP + 0x48;
 static constexpr UINT kActivateExistingInstanceMessage = WM_APP + 0x46;
 static constexpr UINT_PTR kShellRecoveryTimerId = 5;
 static constexpr UINT kTrayIconId = 1;
@@ -5819,6 +5820,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
     case WM_HOTKEY:
         if(wParam==taskbar::toggleKey) ToggleNativeTray();
         return 0;
+    case kRestoreTaskbarMessage:
+        StopReplacement(taskbar::emergency);
+        return taskbar::restoreNative()?1:0;
     case kActivateExistingInstanceMessage:
         SetDockVisibleFromTray(hwnd, true);
         ShowSettingsCenter(hwnd);
@@ -6329,6 +6333,7 @@ static bool HandleSettingsKey(const MSG& msg) {
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     if(args && !wcsncmp(args,taskbar::argument,std::size(taskbar::argument)-1))
         return taskbar::guard(args+std::size(taskbar::argument)-1);
+    const bool recover=args && !_wcsicmp(args,L"--restore-taskbar");
     ScopedSingleInstanceMutex singleInstance;
     SetLastError(ERROR_SUCCESS);
     singleInstance.handle = CreateMutexW(nullptr, TRUE, kSingleInstanceMutexName);
@@ -6347,12 +6352,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
         }
         if (existing) {
             DWORD_PTR ignored{};
+            if(recover) {
+                if(SendMessageTimeoutW(existing,kRestoreTaskbarMessage,0,0,
+                        SMTO_ABORTIFHUNG|SMTO_BLOCK,2500,&ignored) && ignored) return 0;
+                MessageBoxW(nullptr,L"Док не отвечает. Нажмите Ctrl+Alt+F11 или закройте док и повторите восстановление.",
+                            L"Graphite Dock",MB_ICONWARNING);
+                return 1;
+            }
             SendMessageTimeoutW(existing, kActivateExistingInstanceMessage, 0, 0,
                 SMTO_ABORTIFHUNG | SMTO_BLOCK, 2000, &ignored);
         }
         return 0;
     }
     singleInstance.owns = true;
+    if(recover) {
+        const bool restored=taskbar::restoreNative();
+        InitializeConfig(g_resourceRoot,g_configRoot,g_userIconThemesRoot);
+        if(!SaveTaskbarMode(false) || !restored) {
+            MessageBoxW(nullptr,L"Проверьте доступность Проводника и папки настроек.",L"Graphite Dock",MB_ICONWARNING);
+            return 1;
+        }
+        return 0;
+    }
     if (g_animationFrequency.QuadPart == 0) QueryPerformanceFrequency(&g_animationFrequency);
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     // Give the native dock a stable identity for Windows Shell grouping and

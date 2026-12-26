@@ -56,7 +56,7 @@ int wmain(int argc,wchar_t** argv) {
     until([]{return false;},500);
     taskbar::disable();
     if(visible()) return 12;
-    ShowWindow(bar,SW_SHOWNOACTIVATE);
+    if(!taskbar::restoreNative() || !until(visible)) return 15;
     auto exe=CurrentExecutablePath();
     auto cmd=L"\""+exe+L"\" --simulate-dock";
     STARTUPINFOW si{};

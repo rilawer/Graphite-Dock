@@ -28,6 +28,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
+en.RecoverDock=Graphite Dock - Restore Windows taskbar
+ru.RecoverDock=Graphite Dock - Вернуть панель задач Windows
 en.StartAtLogin=Launch Graphite Dock when I sign in
 ru.StartAtLogin=Запускать Graphite Dock при входе в Windows
 
@@ -39,6 +41,7 @@ Name: "startup"; Description: "{cm:StartAtLogin}"; Flags: unchecked; Check: Firs
 Source: "..\stage\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
+Name: "{autoprograms}\{cm:RecoverDock}"; Filename: "{app}\{#Exe}"; Parameters: "--restore-taskbar"
 Name: "{autoprograms}\Graphite Dock"; Filename: "{app}\{#Exe}"
 Name: "{autodesktop}\Graphite Dock"; Filename: "{app}\{#Exe}"; Tasks: desktopicon
 
