@@ -38,7 +38,10 @@ int wmain(int argc,wchar_t** argv) {
     cls.lpszClassName=testClass;
     if(!RegisterClassW(&cls)) return 4;
     HWND bar=makeBar(true);
-    if(!bar || !taskbar::enable(dock)) return 5;
+    if(!bar || !taskbar::enable(dock,true)) return 5;
+    until([]{return false;},400);
+    if(!IsWindowVisible(bar) || taskbar::hidden() || !taskbar::revealed()) return 16;
+    taskbar::reveal(false);
     auto visible=[&]{return IsWindowVisible(bar)!=FALSE;};
     auto hidden=[&]{return taskbar::hidden() && !visible();};
     if(!until(hidden)) return 6;

@@ -504,7 +504,10 @@ static void ToggleNativeTray() {
     if(g_prepareUntil) {
         g_prepareUntil=0;
         tray::cancelPreparation();
-    } else taskbar::reveal(!taskbar::revealed());
+    } else if(taskbar::revealed()) {
+        tray::prepare(g_configRoot.c_str());
+        g_prepareUntil=GetTickCount64()+2000;
+    } else taskbar::reveal(true);
     RefreshTaskbarLayout();
 }
 static bool SaveTaskbarMode(bool replace) {
