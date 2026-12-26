@@ -1,6 +1,7 @@
 #include "platform/TraySource.h"
 #include "platform/TrayRules.h"
 #include <ole2.h>
+#include "platform/TrayLookup.h"
 #include <UIAutomation.h>
 #include <wrl/client.h>
 #include <mutex>
@@ -91,14 +92,14 @@ public:
         return std::move(entries);
     }
 };
-std::vector<Item> snapshot() {
+std::vector<Item> snapshot(HRESULT& result) {
     ComPtr<Notifications> server;
-    if(FAILED(CoCreateInstance(__uuidof(TrayServer),nullptr,CLSCTX_LOCAL_SERVER,
+    if(FAILED(result=CoCreateInstance(__uuidof(TrayServer),nullptr,CLSCTX_ALL,
               IID_PPV_ARGS(server.GetAddressOf())))) return {};
     ComPtr<Snapshot> sink;
     sink.Attach(new Snapshot);
     ULONGLONG token{};
-    if(FAILED(server->Subscribe(sink.Get(),&token))) return {};
+    if(FAILED(result=server->Subscribe(sink.Get(),&token))) return {};
     server->Unsubscribe(token);
     auto items=sink->finish();
     std::stable_partition(items.begin(),items.end(),[](const Item& i){return i.promoted;});
@@ -127,6 +128,10 @@ std::vector<Button> buttons() {
     };
     auto byId=property(UIA_AutomationIdPropertyId,L"NotifyItemIcon");
     auto byClass=property(UIA_ClassNamePropertyId,L"SystemTray.NotifyIconView");
+    auto shortClass=property(UIA_ClassNamePropertyId,L"NotifyIconView");
+    ComPtr<IUIAutomationCondition> both;
+    if(byClass && shortClass && SUCCEEDED(automation->CreateOrCondition(byClass.Get(),shortClass.Get(),&both)))
+        byClass=both;
     ComPtr<IUIAutomationCondition> match;
     if(!byId || !byClass || FAILED(automation->CreateOrCondition(byId.Get(),byClass.Get(),&match)))
         return {};
@@ -173,10 +178,14 @@ void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
         try {
             if(job.action) job.success=activate(job);
             else {
-                job.items=snapshot();
+                job.items=snapshot(job.com);
+                job.original=job.items.size();
+                if(job.items.empty() && !job.cancelled) lookup::append(job);
+                std::stable_partition(job.items.begin(),job.items.end(),[](auto& item){return item.promoted;});
                 if(job.items.empty() && !job.cancelled) {
                     for(auto& button:buttons()) {
                         Item item;
+                        ++job.accessible;
                         item.name=std::move(button.name);
                         job.items.push_back(std::move(item));
                     }

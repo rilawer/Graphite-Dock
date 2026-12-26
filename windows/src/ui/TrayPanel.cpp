@@ -9,6 +9,9 @@
 #include <cstdint>
 #include <cwchar>
 #include <utility>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace tray {
 namespace {
@@ -16,6 +19,21 @@ constexpr int none=-1,expand=-2,native=-3,prev=-4,next=-5;
 constexpr UINT_PTR hoverTimer=1,leaveTimer=2,resultTimer=3;
 constexpr wchar_t className[]=L"GraphiteDock.TrayPanel";
 struct Cell {int key; RECT rect;};
+std::shared_ptr<Job> warm;
+std::filesystem::path logs;
+std::string previous;
+void diagnose(const Job& job,bool initial) try {
+    if(logs.empty()) return;
+    std::ostringstream line;
+    line<<"tray phase="<<(initial?"visible":"hidden")<<" hr=0x"<<std::hex<<job.com<<std::dec
+        <<" original="<<job.original<<" registry="<<job.registry<<" keys="<<job.keys
+        <<" matches="<<job.matches<<" probes="<<job.probes<<" accessible="<<job.accessible
+        <<" total="<<job.items.size()<<" success="<<job.success;
+    if(previous==line.str()) return;
+    std::filesystem::create_directories(logs);
+    std::ofstream out(logs/L"runtime-windows.log",std::ios::app);
+    if(out && (out<<line.str()<<std::endl)) previous=line.str();
+} catch(...) {}
 struct Panel {
     HWND window{},dock{};
     RECT avoid{};
@@ -24,7 +42,8 @@ struct Panel {
     std::shared_ptr<Job> scan,action;
     ULONGLONG refreshAt{},deadline{};
     int hot=none,down=none,page{},dpi=96;
-    bool open{},tip{};
+    bool open{},tip{},initial{};
+    ULONGLONG fade{};
     DockBackBuffer buffer;
     int px(int value) const {return MulDiv(value,dpi,96);}
     int size() const {return static_cast<int>(items.size());}
@@ -44,22 +63,22 @@ struct Panel {
         dpi=static_cast<int>(GetDpiForWindow(window));
         if(!dpi) dpi=96;
         const int unit=px(34),pad=px(5),gap=px(10);
-        if(size()<=pinned) open=false;
+
         if(!open) page=0;
         page=std::clamp(page,0,pages(size())-1);
         const int extra=open?count(size(),page):0;
         const int footer=pages(size())>1 && open?unit:0;
-        const int more=((extra+columns-1)/columns)*unit+footer;
-        const int slots=std::min(size(),pinned)+1+(size()>pinned?1:0);
-        const int width=2*pad+(size()?slots*unit:px(122));
+        const int more=std::max(1,(extra+columns-1)/columns)*unit+footer;
+        const int slots=std::min(size(),pinned)+2;
+        const int width=2*pad+(open?columns:slots)*unit;
         const int height=pad*2+unit+(open?more+pad:0);
         const int bottom=height-pad-unit;
         cells.clear();
         auto cell=[&](int key,int x,int y,int span) {
             cells.push_back({key,{x,y,x+span,y+unit}});
         };
-        int x=pad;
-        if(size()>pinned) {cell(expand,x,bottom,unit);x+=unit;}
+        int x=width-pad-slots*unit;
+        cell(expand,x,bottom,unit);x+=unit;
         for(int i=0;i<std::min(size(),pinned);++i,x+=unit) cell(i,x,bottom,unit);
         cell(native,x,bottom,width-pad-x);
         for(int i=0;i<extra;++i)
@@ -124,8 +143,7 @@ struct Panel {
                 if(!item.icon || !DrawIconEx(dc,(r.left+r.right-s)/2,(r.top+r.bottom-s)/2,
                        item.icon.get(),s,s,0,nullptr,DI_NORMAL))
                     text(r,item.name.substr(0,1),label,graphite::ink);
-            } else if(c.key==native && !size()) {
-                text(r,L"Трей Windows",label,graphite::ink);
+
             } else {
                 auto glyph=c.key==native?L"\uE7F4":c.key==prev?L"\uE76B":c.key==next?L"\uE76C":
                            open?L"\uE70D":L"\uE70E";
@@ -137,6 +155,10 @@ struct Panel {
             }
         }
         if(open) {
+            if(size()<=pinned) {
+                RECT empty{px(4),px(5),area.right-px(4),px(39)};
+                text(empty,size()?L"Других значков нет":L"Значки не найдены",label,graphite::muted);
+            }
             RECT line{px(9),area.bottom-px(5)-px(34)-px(3),area.right-px(9),area.bottom-px(5)-px(34)-px(3)+1};
             SetDCBrushColor(dc,graphite::rule);
             FillRect(dc,&line,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
@@ -163,8 +185,27 @@ struct Panel {
     void fallback() {PostMessageW(dock,requestNative,0,0);}
     void click(int key,bool right) {
         if(key==none) return;
-        if(key==native || (key==expand && right)) {fallback();return;}
-        if(key==expand) open=!open;
+        if(key==expand && right) {
+            clearHover();
+            RECT r{};GetWindowRect(window,&r);
+            if(TrackDarkDockMenu(dock,{r,popup::Side::Above},{{1,L"Показать трей Windows"}},L"Graphite Dock")==1)
+                fallback();
+            return;
+        }
+        if(key==native) {fallback();return;}
+        if(key==expand) {
+            open=!open;
+            if(open) {
+                SetTimer(window,leaveTimer,50,nullptr);
+#ifndef GRAPHITE_TRAY_TEST
+                if(graphite::animations()) {
+                    fade=GetTickCount64();
+                    SetLayeredWindowAttributes(window,0,125,LWA_ALPHA);
+                    SetTimer(window,4,16,nullptr);
+                }
+#endif
+            }
+        }
         else if(key==prev || key==next) page=(page+pages(size())+(key==prev?-1:1))%pages(size());
         else if(key>=0 && !action) {
             if(uniqueIndex(items,items[key].name)!=key) {fallback();return;}
@@ -191,8 +232,10 @@ struct Panel {
         pollAction();
         auto now=GetTickCount64();
         // Keep the target under the pointer stable until the gesture ends.
-        if(scan && scan->ready && down==none && hot==none) {
-            if(scan->success) {
+        if(scan && scan->ready && down==none && hot<0) {
+            diagnose(*scan,initial);
+            initial=false;
+            if(scan->success && (!scan->items.empty() || items.empty() || items.front().pid)) {
                 items=std::move(scan->items);
                 resetLayout();
             }
@@ -201,7 +244,7 @@ struct Panel {
         if(!scan && now>=refreshAt) {
             scan=std::make_shared<Job>();
             submit(scan);
-            refreshAt=now+4500;
+            refreshAt=now+6000;
         }
         layout();
     }
@@ -246,7 +289,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         return 0;
     }
     case WM_MOUSEMOVE: {
-        KillTimer(hwnd,leaveTimer);
+
         TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};
         TrackMouseEvent(&track);
         int hit=p.hit(point);
@@ -260,11 +303,23 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     }
     case WM_MOUSELEAVE:
         p.clearHover();
-        if(p.open) SetTimer(hwnd,leaveTimer,500,nullptr);
+
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_TIMER:
         if(w==resultTimer) {p.pollAction();return 0;}
+        if(w==4) {
+            auto elapsed=GetTickCount64()-p.fade;
+            if(elapsed>=150) KillTimer(hwnd,4);
+            SetLayeredWindowAttributes(hwnd,0,static_cast<BYTE>(elapsed>=150?255:125+130*elapsed/150),LWA_ALPHA);
+            return 0;
+        }
+        if(w==leaveTimer && p.open) {
+            POINT pos{}; RECT rect{};
+            GetCursorPos(&pos); GetWindowRect(hwnd,&rect);
+            if(PtInRect(&rect,pos) || !((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000))
+                return 0;
+        }
         KillTimer(hwnd,w);
         if(w==hoverTimer) p.tooltip();
         if(w==leaveTimer && p.open && p.down==none) {p.open=false;p.resetLayout();}
@@ -292,6 +347,18 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     return DefWindowProcW(hwnd,msg,w,l);
 }
 } // namespace
+void prepare(const wchar_t* directory) {
+    cancelPreparation();
+    logs=std::filesystem::path(directory)/L"diagnostics";
+    previous.clear();
+    warm=std::make_shared<Job>();
+    submit(warm);
+}
+bool prepared() {return warm && warm->ready;}
+void cancelPreparation() {
+    if(warm) warm->cancelled=true;
+    warm.reset();
+}
 void close() {
     if(panel.window) DestroyWindow(panel.window);
 }
@@ -315,9 +382,15 @@ void sync(HWND dock,bool visible,const RECT& dockRect) {
         cls.hInstance=GetModuleHandleW(nullptr);
         if(!RegisterClassW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
         panel.dock=dock;
-        panel.window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE,
+        panel.window=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE,
             className,L"Graphite Dock · Трей",WS_POPUP,0,0,0,0,nullptr,nullptr,cls.hInstance,nullptr);
         if(!panel.window) return;
+        SetLayeredWindowAttributes(panel.window,0,255,LWA_ALPHA);
+        panel.initial=bool(warm);
+        if(warm) {
+            panel.scan=std::move(warm);
+            panel.refreshAt=GetTickCount64()+6000;
+        }
         DWORD corners=2;
         COLORREF stroke=graphite::rule;
         DwmSetWindowAttribute(panel.window,33,&corners,sizeof(corners));

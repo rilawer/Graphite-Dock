@@ -170,7 +170,7 @@ void disable() {
     }
     signals.close();
 }
-bool enable(HWND dock) {
+bool enable(HWND dock,bool startVisible) {
     if(enabled()) return true;
     const auto exe=CurrentExecutablePath();
     if(exe.empty() || !dock) return false;
@@ -183,6 +183,7 @@ bool enable(HWND dock) {
         disable();
         return false;
     }
+    if(startVisible) SetEvent(signals.show.value);
     std::wstring cmd=L"\""+exe+L"\" "+argument+std::to_wstring(pid);
     STARTUPINFOW startup{};
     startup.cb=sizeof(startup);

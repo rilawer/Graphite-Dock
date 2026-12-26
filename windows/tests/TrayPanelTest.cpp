@@ -56,7 +56,7 @@ void exercise(HWND owner) {
     };
     auto small=render();
     auto before=actions;
-    if(count) {
+    if(count>3) {
         click(0,0);
         assert(render()>small);
         click(4,4);
@@ -68,7 +68,13 @@ void exercise(HWND owner) {
         assert(!right && last==L"0" && actions==before+2 && native());
         succeed=true;
         click(4,0);
-    } else click(0,0);
+    } else {
+        click(0,0);
+        assert(render()>small && !native());
+        click(3-count,1);
+        assert(render()==small && !native());
+        click(count+1,0);
+    }
     assert(native());
     tray::sync(owner,false,{});
     assert(!IsWindow(panel));
@@ -76,7 +82,7 @@ void exercise(HWND owner) {
 int main() {
     HWND owner=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
     assert(owner);
-    count=0;exercise(owner);
+    for(count=0;count<=3;++count) exercise(owner);
     count=29;exercise(owner);
     auto self=GetCurrentProcess();
     GdiFlush();

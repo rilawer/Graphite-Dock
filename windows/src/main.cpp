@@ -473,8 +473,23 @@ static fs::path ConfigFile(const wchar_t* name) {
 }
 
 static bool g_taskbarHidden=false;
+static ULONGLONG g_prepareUntil{};
+static bool EnableReplacement() {
+    if(!taskbar::enable(g_hwnd,true)) return false;
+    tray::prepare(g_configRoot.c_str());
+    g_prepareUntil=GetTickCount64()+2000;
+    return true;
+}
 static void SetDockVisibleFromTray(HWND hwnd,bool visible);
 static void RefreshTaskbarLayout() {
+    if(!taskbar::enabled() || g_trayDockManuallyHidden) {
+        g_prepareUntil=0;
+        tray::cancelPreparation();
+    }
+    if(g_prepareUntil && (tray::prepared() || GetTickCount64()>=g_prepareUntil)) {
+        g_prepareUntil=0;
+        taskbar::reveal(false);
+    }
     const bool now=taskbar::hidden();
     if(now!=g_taskbarHidden) {
         g_taskbarHidden=now;
@@ -486,7 +501,10 @@ static void RefreshTaskbarLayout() {
 static void ToggleNativeTray() {
     if(!taskbar::enabled()) return;
     if(g_trayDockManuallyHidden) SetDockVisibleFromTray(g_hwnd,true);
-    taskbar::reveal(!taskbar::revealed());
+    if(g_prepareUntil) {
+        g_prepareUntil=0;
+        tray::cancelPreparation();
+    } else taskbar::reveal(!taskbar::revealed());
     RefreshTaskbarLayout();
 }
 static bool SaveTaskbarMode(bool replace) {
@@ -512,7 +530,7 @@ static bool ApplyTaskbarMode(HWND owner,bool replace) {
     if(replace==taskbar::enabled()) return true;
     if(replace) {
         if(g_trayDockManuallyHidden) SetDockVisibleFromTray(g_hwnd,true);
-        if(!taskbar::enable(g_hwnd)) {
+        if(!EnableReplacement()) {
             MessageBoxW(owner,L"Не удалось запустить защиту панели задач. Проверьте, свободно ли Ctrl+Alt+T.",
                         L"Graphite Dock",MB_ICONWARNING);
             return false;
@@ -5717,6 +5735,8 @@ static void RemoveTrayIcon() noexcept {
 static void SetDockVisibleFromTray(HWND hwnd, bool visible) {
     if (!hwnd || !IsWindow(hwnd)) return;
     if (!visible) {
+        g_prepareUntil=0;
+        tray::cancelPreparation();
         taskbar::reveal(true);
         RefreshTaskbarLayout();
         g_trayDockManuallyHidden = true;
@@ -6520,7 +6540,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     if (!AddTrayIcon(g_hwnd)) SetTimer(g_hwnd, kShellRecoveryTimerId, 1500, nullptr);
 
     const auto modeLines=ReadUtf8Lines(ConfigFile(L"taskbar.txt"));
-    if(modeLines.size()==1 && modeLines.front()==L"replace" && !taskbar::enable(g_hwnd))
+    if(modeLines.size()==1 && modeLines.front()==L"replace" && !EnableReplacement())
         StopReplacement(1);
 
     MSG message{};

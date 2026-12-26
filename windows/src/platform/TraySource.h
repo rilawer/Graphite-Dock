@@ -18,6 +18,10 @@ struct Item {
 struct Job {
     std::atomic<bool> cancelled{},ready{};
     bool action{},context{},success{};
+    HRESULT com=E_PENDING;
+    LONG registry=-1;
+    unsigned keys{},matches{},probes{};
+    size_t original{},accessible{};
     Item target;
     std::vector<Item> items;
 };
