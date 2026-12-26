@@ -43,9 +43,9 @@ cmake --build build-tests --parallel
 ctest --test-dir build-tests --output-on-failure
 ```
 
-## Credits and licensing
+## License
 
-See [AUTHORS](AUTHORS) and [COPYRIGHT](COPYRIGHT) for copyright and attribution notices. The included license texts are [GPL v3](COPYING) and [LGPL v2.1](COPYING.LGPL2.1). External icon packs are optional and have their own licensing terms.
+See the included license files for applicable terms and notices.
 
 ## Existing profiles
 
