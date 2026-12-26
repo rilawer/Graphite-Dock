@@ -11,6 +11,7 @@ bool right=false,succeed=true;
 std::wstring last;
 }
 namespace tray {
+bool checkFrames();
 // Replace the shell boundary only. Never invoke a real desktop icon in CI.
 void submit(const std::shared_ptr<Job>& job) {
     if(job->action) {
@@ -23,7 +24,7 @@ void submit(const std::shared_ptr<Job>& job) {
             Item entry;
             entry.promoted=count>3 && i==0;
             entry.name=std::to_wstring(i);
-            entry.icon.reset(CopyIcon(LoadIconW(nullptr,IDI_APPLICATION)),DestroyIcon);
+            entry.icon.reset(CopyIcon(LoadIconW(nullptr,i%3==0?IDI_APPLICATION:i%3==1?IDI_INFORMATION:IDI_WARNING)),DestroyIcon);
             job->items.push_back(std::move(entry));
         }
         job->success=true;
@@ -36,9 +37,10 @@ void exercise(HWND owner) {
     tray::sync(owner,true,{});
     HWND panel=FindWindowW(L"GraphiteDock.TrayPanel",nullptr);
     assert(panel && !IsWindowVisible(panel));
+    if(count==9) {assert(tray::checkFrames());tray::sync(owner,false,{});return;}
     auto click=[&](int column,int row,bool context=false){
         auto px=[&](int n){return MulDiv(n,GetDpiForWindow(panel),96);};
-        auto point=MAKELPARAM(px(22+column*34),px(22+row*34));
+        auto point=MAKELPARAM(px(33+column*36),px(33+row*36));
         SendMessageW(panel,context?WM_RBUTTONDOWN:WM_LBUTTONDOWN,0,point);
         SendMessageW(panel,context?WM_RBUTTONUP:WM_LBUTTONUP,0,point);
         tray::sync(owner,true,{});
@@ -70,29 +72,29 @@ void exercise(HWND owner) {
             tray::sync(owner,true,{});
         };
         auto px=[&](int n){return MulDiv(n,GetDpiForWindow(panel),96);};
-        send(r.right/2+px(68),px(158),false);
-        send(r.right/2-px(68),px(22),true);
+        send(r.right/2+px(80),px(199),false);
+        send(r.right/2-px(80),px(33),true);
         assert(right && last==L"21" && actions==before+1 && !native());
         assert(render()>collapsedHeight);
         GetClientRect(panel,&r);
         succeed=false;
-        send(px(56),r.bottom-px(22),false);
+        send(px(69),r.bottom-px(33),false);
         assert(!right && last==L"0" && actions==before+2 && !native());
         succeed=true;
         auto drag=[&](int fromX,int fromY){
             SendMessageW(panel,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(fromX,fromY));
-            auto arrow=MAKELPARAM(px(22),r.bottom-px(22));
+            auto arrow=MAKELPARAM(px(33),r.bottom-px(33));
             SendMessageW(panel,WM_MOUSEMOVE,MK_LBUTTON,arrow);
             SendMessageW(panel,WM_LBUTTONUP,0,arrow);
         };
-        drag(px(56),r.bottom-px(22));
+        drag(px(69),r.bottom-px(33));
         RECT changed{};
         GetClientRect(panel,&changed);
         assert(changed.right<r.right && actions==before+2 && !native());
-        drag(changed.right/2-px(68),px(22));
+        drag(changed.right/2-px(80),px(33));
         GetClientRect(panel,&changed);
         assert(changed.right==r.right && actions==before+2 && !native());
-        auto pin=MAKELPARAM(px(56),r.bottom-px(22));
+        auto pin=MAKELPARAM(px(69),r.bottom-px(33));
         SendMessageW(panel,WM_LBUTTONDOWN,MK_LBUTTON,pin);
         SendMessageW(panel,WM_LBUTTONUP,0,pin);
         SendMessageW(panel,WM_LBUTTONDBLCLK,MK_LBUTTON,pin);
@@ -100,7 +102,7 @@ void exercise(HWND owner) {
         SendMessageW(panel,WM_TIMER,6,0);
         tray::sync(owner,true,{});
         assert(actions==before+3 && !native());
-        send(px(22),r.bottom-px(22),false);
+        send(px(33),r.bottom-px(33),false);
     } else {
         click(0,2);
     }
@@ -113,6 +115,7 @@ int main() {
     HWND owner=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
     assert(owner);
     for(count=0;count<=3;++count) exercise(owner);
+    count=9;exercise(owner);
     count=29;exercise(owner);
     auto self=GetCurrentProcess();
     GdiFlush();

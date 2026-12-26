@@ -5,7 +5,7 @@
 #include "ui/Graphite.h"
 #include "graphics/DockBackBuffer.h"
 #include <windowsx.h>
-#include <dwmapi.h>
+#include <fstream>
 #include <cstdint>
 #include <cwchar>
 #include <utility>
@@ -46,7 +46,41 @@ struct Panel {
     ULONGLONG refreshAt{},deadline{};
     int hot=none,down=none,page{},dpi=96;
     bool open{},tip{},initial{};
-    ULONGLONG fade{};
+    ULONGLONG fade{},hoverStart{};
+    int previousHot=none;
+    float progress{},startProgress{},highlight=1;
+    bool closing{};
+    RECT bar{},grid{};
+#ifdef GRAPHITE_TRAY_TEST
+    int testDpi{};
+#endif
+    void animate(bool show) {
+        open=show;
+        closing=false;
+        fade=0;
+#ifndef GRAPHITE_TRAY_TEST
+        if(graphite::animations() && SetTimer(window,4,16,nullptr)) {
+            startProgress=progress;
+            fade=GetTickCount64();
+            closing=!show;
+            return;
+        }
+#endif
+        progress=show?1.f:0.f;
+    }
+    void hover(int key) {
+        previousHot=hot;
+        clearHover();
+        hot=key;
+        highlight=1;
+#ifndef GRAPHITE_TRAY_TEST
+        if(graphite::animations() && SetTimer(window,4,16,nullptr)) {
+            hoverStart=GetTickCount64();
+            highlight=0;
+        }
+#endif
+        InvalidateRect(window,nullptr,FALSE);
+    }
     DockBackBuffer buffer;
     Painter painter;
     Status status;
@@ -104,6 +138,7 @@ struct Panel {
     int px(int value) const {return MulDiv(value,dpi,96);}
     int size() const {return static_cast<int>(items.size());}
     int hit(POINT p) const {
+        if(closing && p.y<bar.top) return none;
         for(auto& c:cells) if(PtInRect(&c.rect,p)) return c.key;
         return none;
     }
@@ -118,35 +153,42 @@ struct Panel {
         if(!GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&m)) return;
         dpi=static_cast<int>(GetDpiForWindow(window));
         if(!dpi) dpi=96;
-        const int unit=px(34),pad=px(5),gap=px(10);
-
-        if(!open) page=0;
+#ifdef GRAPHITE_TRAY_TEST
+        if(testDpi) dpi=testDpi;
+#endif
+        const int unit=px(36),step=px(40),pad=px(6),gap=px(3),margin=px(9);
+        bool expanded=open || closing;
+        if(!expanded) page=0;
         page=std::clamp(page,0,pages(hidden())-1);
-        const int extra=open?count(hidden(),page):0;
-        const int footer=pages(hidden())>1 && open?unit:0;
-        const int more=std::max(1,(extra+columns-1)/columns)*unit+footer;
+        const int extra=expanded?count(hidden(),page):0;
+        const int footer=pages(hidden())>1 && expanded?step:0;
+        const int more=std::max(1,(extra+columns-1)/columns)*step+footer;
         const int slots=visible+3+(status.mic?1:0);
-        const int width=2*pad+slots*unit+px(126);
-        const int height=pad*2+unit+(open?more+4*pad:0);
-        const int bottom=height-pad-unit;
+        const int width=2*(margin+pad)+slots*unit+px(130);
+        const int height=2*(margin+pad)+unit+(expanded?more+px(32):0);
+        const int bottom=height-margin-pad-unit;
+        const int left=(width-columns*step)/2;
+        bar={margin,bottom-pad,width-margin,height-margin};
+        grid={left-px(10),margin,width-left+px(10),margin+more+px(20)};
         cells.clear();
-        auto cell=[&](int key,int x,int y,int span) {
-            cells.push_back({key,{x,y,x+span,y+unit}});
+        auto cell=[&](int key,int x,int y,int span,int h) {
+            cells.push_back({key,{x,y,x+span,y+h}});
         };
-        int x=pad;
-        cell(expand,x,bottom,unit);x+=unit;
-        for(int i=0;i<visible;++i,x+=unit) cell(i,x,bottom,unit);
-        if(status.mic){cell(microphone,x,bottom,unit);x+=unit;}
-        cell(language,x,bottom,px(40));x+=px(40);
-        cell(network,x,bottom,unit);x+=unit;
-        cell(sound,x,bottom,unit);x+=unit;
-        cell(calendar,x,bottom,width-pad-x);
-        const int left=(width-columns*unit)/2;
+        int x=margin+pad;
+        auto button=[&](int key,int span){cell(key,x,bottom,span,unit);x+=span;};
+        button(expand,unit);
+        for(int i=0;i<visible;++i) button(i,unit);
+        if(status.mic) button(microphone,unit);
+        button(language,px(42));
+        button(network,unit);
+        button(sound,unit);
+        button(calendar,width-margin-pad-x);
+        int top=margin+px(10);
         for(int i=0;i<extra;++i)
-            cell(visible+first(page)+i,left+(i%columns)*unit,pad+i/columns*unit,unit);
+            cell(visible+first(page)+i,left+(i%columns)*step,top+i/columns*step,step,step);
         if(footer) {
-            cell(prev,left,pad+more-unit,unit);
-            cell(next,left+4*unit,pad+more-unit,unit);
+            cell(prev,left,top+more-step,step,step);
+            cell(next,left+4*step,top+more-step,step,step);
         }
         int right=m.rcMonitor.right-gap,low=m.rcMonitor.bottom-gap;
         RECT rect{right-width,low-height,right,low},overlap{};
@@ -158,18 +200,6 @@ struct Panel {
         RECT old{};
         GetWindowRect(window,&old);
         if(!EqualRect(&rect,&old) || !IsWindowVisible(window)) {
-            if(open) {
-                const int radius=px(24);
-                const int gridWidth=columns*unit+2*pad;
-                const int gridLeft=(width-gridWidth)/2;
-                HRGN region=CreateRoundRectRgn(0,bottom-pad,width+1,height+1,radius,radius);
-                HRGN grid=CreateRoundRectRgn(gridLeft,0,gridLeft+gridWidth+1,more+2*pad+1,radius,radius);
-                if(region && grid) {
-                    CombineRgn(region,region,grid,RGN_OR);
-                    if(!SetWindowRgn(window,region,FALSE)) DeleteObject(region);
-                } else if(region) DeleteObject(region);
-                if(grid) DeleteObject(grid);
-            } else SetWindowRgn(window,nullptr,FALSE);
             UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
 #ifndef GRAPHITE_TRAY_TEST
             flags|=SWP_SHOWWINDOW;
@@ -183,74 +213,51 @@ struct Panel {
         layout();
         InvalidateRect(window,nullptr,FALSE);
     }
-    void paint(HDC target) {
+    bool paint(HDC copy=nullptr) {
         RECT area{};
         GetClientRect(window,&area);
-        if(!buffer.ensure(area.right,area.bottom)) return;
-        auto dc=buffer.memoryDc;
-        SetBkMode(dc,TRANSPARENT);
-        SetDCBrushColor(dc,graphite::sidebar);
-        FillRect(dc,&area,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-        auto font=[&](int height,const wchar_t* face) {
-            return CreateFontW(-px(height),0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,face);
-        };
-        auto symbols=font(16,graphite::symbols),label=font(12,graphite::face);
-        auto oldFont=SelectObject(dc,label);
-        auto brush=SelectObject(dc,GetStockObject(DC_BRUSH));
-        auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
-        auto text=[&](RECT r,const std::wstring& s,HFONT f,COLORREF color){
-            SelectObject(dc,f);
-            SetTextColor(dc,color);
-            DrawTextW(dc,s.c_str(),-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS);
-        };
-        for(auto& c:cells) {
-            auto r=c.rect;
-            painter.background=graphite::sidebar;
-            if(c.key==hot || (c.key==expand && open)) {
-                painter.background=c.key==down?graphite::rule:graphite::field;
-                SetDCBrushColor(dc,painter.background);
-                RoundRect(dc,r.left,r.top,r.right,r.bottom,px(14),px(14));
+        if(!buffer.ensure(area.right,area.bottom) || !painter.begin(buffer.memoryDc,area,dpi)) return false;
+        auto& g=painter;
+        g.surface(bar,15);
+        for(int layer=0;layer<=1;++layer) {
+            if(layer) {
+                if(!open && !closing) break;
+                g.opacity=progress;
+                g.target->SetTransform(D2D1::Matrix3x2F::Translation(0,(1-progress)*px(9)));
+                g.surface(grid,18);
+                if(hidden()==0) g.text(grid,size()?L"Других значков нет":L"Значки не найдены",13,false,0xd1d1d8);
             }
-            if(c.key>=0) {
-                auto& item=items[c.key];
-                int s=px(16);
-                if(!item.icon || (!painter.icon(dc,r,item.icon.get(),s) && !DrawIconEx(dc,(r.left+r.right-s)/2,(r.top+r.bottom-s)/2,
-                       item.icon.get(),s,s,0,nullptr,DI_NORMAL)))
-                    text(r,item.name.substr(0,1),label,graphite::ink);
-
-            } else {
-                if(c.key==expand && painter.arrow(dc,r,open)) continue;
-                if(c.key==calendar) {
-                    int mid=(r.bottom+r.top)/2;
-                    text({r.left,r.top,r.right,mid},status.time,label,graphite::ink);
-                    text({r.left,mid,r.right,r.bottom},status.date,label,graphite::muted);
-                    continue;
-                }
-                if(c.key==language){text(r,status.lang,label,graphite::ink);continue;}
-                auto glyph=c.key==network?(status.online?L"\uE839":L"\uF384"):
-                    c.key==sound?(status.mute || !status.volume?L"\uE74F":L"\uE767"):
-                    c.key==microphone?L"\uE720":c.key==prev?L"\uE76B":c.key==next?L"\uE76C":
-                           open?L"\uE70D":L"\uE70E";
-                text(r,glyph,symbols,graphite::ink);
-                if(c.key==prev) {
-                    r.left=r.right;r.right=r.left+3*px(34);
-                    text(r,std::to_wstring(page+1)+L" / "+std::to_wstring(pages(hidden())),label,graphite::muted);
+            for(const auto& c:cells) {
+                auto r=c.rect;
+                if((r.top<bar.top)!=bool(layer)) continue;
+                float alpha=c.key==hot?highlight:c.key==previousHot?1-highlight:0;
+                if(c.key==expand) alpha=std::max(alpha,progress*.75f);
+                if(alpha>0) g.highlight(r,alpha,c.key==down);
+                if(c.key>=0) {
+                    const auto& item=items[c.key];
+                    if(!g.icon(r,item.icon.get(),px(16))) g.text(r,item.name.substr(0,1),14,true);
+                } else if(c.key==calendar) {
+                    int mid=(r.top+r.bottom)/2;
+                    g.text({r.left,r.top,r.right,mid},status.time,14,true);
+                    g.text({r.left,mid,r.right,r.bottom},status.date,12,false,0xcccdd5);
+                    float x=r.left+px(2)+.5f;
+                    g.target->DrawLine({x,float(r.top+px(7))},{x,float(r.bottom-px(7))},g.color(0xffffff,.15f),g.scale);
+                } else if(c.key==language) g.text(r,status.lang,13,true);
+                else {
+                    g.symbol(r,c.key,status,c.key==prev?-1.5708f:c.key==next?1.5708f:progress*3.141593f);
+                    if(c.key==prev) {
+                        r.left=r.right;r.right+=3*px(40);
+                        g.text(r,std::to_wstring(page+1)+L" / "+std::to_wstring(pages(hidden())),12,false,0xcccdd5);
+                    }
                 }
             }
         }
-        if(open) {
-            if(hidden()==0) {
-                RECT empty{px(4),px(5),area.right-px(4),px(39)};
-                text(empty,size()?L"Других значков нет":L"Значки не найдены",label,graphite::muted);
-            }
-        }
-        SelectObject(dc,oldFont);
-        SelectObject(dc,pen);
-        SelectObject(dc,brush);
-        DeleteObject(label);
-        DeleteObject(symbols);
-        BitBlt(target,0,0,area.right,area.bottom,dc,0,0,SRCCOPY);
+        if(!g.finish()) return false;
+        if(copy) return BitBlt(copy,0,0,area.right,area.bottom,buffer.memoryDc,0,0,SRCCOPY)!=FALSE;
+        POINT zero{};
+        SIZE sizePx{area.right,area.bottom};
+        BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+        return UpdateLayeredWindow(window,buffer.screenDc,nullptr,&sizePx,buffer.memoryDc,&zero,0,&blend,ULW_ALPHA)!=FALSE;
     }
     void tooltip() {
         for(auto& c:cells) if(c.key==hot) {
@@ -292,17 +299,8 @@ struct Panel {
         }
         if(key<=sound) {systemClick(key,right);return;}
         if(key==expand) {
-            open=!open;
-            if(open) {
-                SetTimer(window,leaveTimer,50,nullptr);
-#ifndef GRAPHITE_TRAY_TEST
-                if(graphite::animations()) {
-                    fade=GetTickCount64();
-                    SetLayeredWindowAttributes(window,0,125,LWA_ALPHA);
-                    SetTimer(window,4,16,nullptr);
-                }
-#endif
-            }
+            animate(!open);
+            if(open) SetTimer(window,leaveTimer,50,nullptr);
         }
         else if(key==prev || key==next) page=(page+pages(hidden())+(key==prev?-1:1))%pages(hidden());
         else if(key>=0 && !action) {
@@ -368,7 +366,7 @@ struct Panel {
             diagnose(*scan,initial);
             initial=false;
             if(scan->success && (!scan->items.empty() || items.empty() || items.front().pid)) {
-                items=std::move(scan->items);arrange();
+                painter.images.clear();items=std::move(scan->items);arrange();
                 resetLayout();
             }
             scan.reset();
@@ -387,6 +385,7 @@ struct Panel {
         action.reset();scan.reset();
         items.clear();cells.clear();
         devices.reset();pending=none;painter={};buffer.reset();deviceAt=0;visible=0;dragging=false;
+        previousHot=none;fade=hoverStart=0;highlight=1;progress=0;closing=false;
         open=false;page=0;refreshAt=0;down=none;
         window=dock=nullptr;
     }
@@ -415,8 +414,8 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps{};
-        auto dc=BeginPaint(hwnd,&ps);
-        p.paint(dc);
+        BeginPaint(hwnd,&ps);
+        p.paint();
         EndPaint(hwnd,&ps);
         return 0;
     }
@@ -430,15 +429,14 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         }
         int hit=p.hit(point);
         if(hit!=p.hot) {
-            p.clearHover();
-            p.hot=hit;
+            p.hover(hit);
             if(hit!=none) SetTimer(hwnd,hoverTimer,380,nullptr);
             InvalidateRect(hwnd,nullptr,FALSE);
         }
         return 0;
     }
     case WM_MOUSELEAVE:
-        p.clearHover();
+        p.hover(none);
 
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
@@ -450,9 +448,21 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         if(w==5){KillTimer(hwnd,5);p.clearHover();return 0;}
         if(w==resultTimer) {p.pollAction();return 0;}
         if(w==4) {
-            auto elapsed=GetTickCount64()-p.fade;
-            if(elapsed>=150) KillTimer(hwnd,4);
-            SetLayeredWindowAttributes(hwnd,0,static_cast<BYTE>(elapsed>=150?255:125+130*elapsed/150),LWA_ALPHA);
+            auto now=GetTickCount64();
+            if(p.fade) {
+                float t=std::min(1.f,(now-p.fade)/165.f);
+                p.progress=p.startProgress+((p.open?1.f:0.f)-p.startProgress)*(1-(1-t)*(1-t)*(1-t));
+                if(t>=1) {
+                    p.fade=0;
+                    if(p.closing) {p.closing=false;p.layout();}
+                }
+            }
+            if(p.hoverStart) {
+                p.highlight=std::min(1.f,(now-p.hoverStart)/100.f);
+                if(p.highlight>=1) p.hoverStart=0;
+            }
+            if(!p.fade && !p.hoverStart) KillTimer(hwnd,4);
+            InvalidateRect(hwnd,nullptr,FALSE);
             return 0;
         }
         if(w==leaveTimer && p.open) {
@@ -463,7 +473,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         }
         KillTimer(hwnd,w);
         if(w==hoverTimer) p.tooltip();
-        if(w==leaveTimer && p.open && p.down==none) {p.open=false;p.resetLayout();}
+        if(w==leaveTimer && p.open && p.down==none) {p.animate(false);p.resetLayout();}
         return 0;
     case WM_LBUTTONDBLCLK:
         if(p.hit(point)>=0) {
@@ -512,6 +522,38 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     return DefWindowProcW(hwnd,msg,w,l);
 }
 } // namespace
+#ifdef GRAPHITE_TRAY_TEST
+bool checkFrames() {
+    auto& p=panel;
+    p.status={L"17:41",L"27.12.2026",L"RU",true,true,false,65};
+    p.animate(true);
+    for(int dpi:{96,120,144,192}) {
+        p.testDpi=dpi;
+        p.layout();
+        if(!p.paint()) return false;
+        int w=p.buffer.width,h=p.buffer.height;
+        auto pixels=static_cast<unsigned char*>(p.buffer.pixels);
+        if(!pixels || pixels[3]!=0 || w<250 || h<100) return false;
+        int edges=0,ink=0;
+        for(int i=0;i<w*h;++i) {
+            auto a=pixels[4*i+3];
+            if(a>40 && a<220) ++edges;
+            if(pixels[4*i]>180 && a>220) ++ink;
+        }
+        if(edges<50 || ink<100) return false;
+        for(auto& c:p.cells) {
+            RECT inside{};
+            if(!IntersectRect(&inside,&c.rect,c.rect.top<p.bar.top?&p.grid:&p.bar) ||
+               !EqualRect(&inside,&c.rect)) return false;
+        }
+        std::ofstream out("tray-"+std::to_string(w)+"x"+std::to_string(h)+".bgra",std::ios::binary);
+        out.write(reinterpret_cast<char*>(pixels),w*h*4);
+        if(!out) return false;
+    }
+    p.testDpi=0;p.animate(false);p.layout();
+    return true;
+}
+#endif
 void prepare(const wchar_t* directory) {
     cancelPreparation();
     logs=std::filesystem::path(directory)/L"diagnostics";
@@ -533,7 +575,7 @@ void sync(HWND dock,bool visible,const RECT& dockRect) {
     if(fullscreen()) {
         if(panel.window && IsWindowVisible(panel.window)) {
             panel.clearHover();
-            panel.open=false;
+            panel.open=panel.closing=false;panel.progress=0;panel.fade=0;
             ShowWindow(panel.window,SW_HIDE);
         }
         return;
@@ -550,16 +592,12 @@ void sync(HWND dock,bool visible,const RECT& dockRect) {
         panel.window=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE,
             className,L"Graphite Dock · Трей",WS_POPUP,0,0,0,0,nullptr,nullptr,cls.hInstance,nullptr);
         if(!panel.window) return;
-        SetLayeredWindowAttributes(panel.window,0,255,LWA_ALPHA);
+
         panel.readOrder();panel.initial=bool(warm);
         if(warm) {
             panel.scan=std::move(warm);
             panel.refreshAt=GetTickCount64()+6000;
         }
-        DWORD corners=2;
-        COLORREF stroke=graphite::rule;
-        DwmSetWindowAttribute(panel.window,33,&corners,sizeof(corners));
-        DwmSetWindowAttribute(panel.window,34,&stroke,sizeof(stroke));
     }
     panel.avoid=dockRect;
     panel.update();

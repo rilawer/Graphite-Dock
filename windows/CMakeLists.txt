@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GraphiteDockWindows VERSION 0.31.2 LANGUAGES CXX)
+project(GraphiteDockWindows VERSION 0.31.3 LANGUAGES CXX)
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
@@ -45,6 +45,7 @@ if(WIN32)
     target_link_libraries(GraphiteDock PRIVATE
         psapi
         d2d1
+        dwrite
         wininet
         windowsapp
         shcore
@@ -126,7 +127,7 @@ if(GRAPHITE_BUILD_TESTS)
     if(WIN32)
         target_sources(TrayPanelTest PRIVATE src/graphics/DockBackBuffer.cpp src/ui/TrayPanel.cpp src/ui/ContextMenu.cpp)
         target_compile_definitions(TrayPanelTest PRIVATE GRAPHITE_TRAY_TEST UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN STRICT WINVER=0x0A00 _WIN32_WINNT=0x0A00)
-        target_link_libraries(TrayPanelTest PRIVATE user32 gdi32 dwmapi d2d1 ole32 windowscodecs wininet shell32 uuid)
+        target_link_libraries(TrayPanelTest PRIVATE user32 gdi32 dwmapi d2d1 dwrite ole32 windowscodecs wininet shell32 uuid)
         set_tests_properties(TrayPanelTest PROPERTIES TIMEOUT 25)
         target_sources(TaskbarTest PRIVATE src/platform/Taskbar.cpp src/platform/Startup.cpp)
         target_compile_definitions(TaskbarTest PRIVATE GRAPHITE_TASKBAR_TEST UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)

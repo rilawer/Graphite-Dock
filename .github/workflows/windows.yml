@@ -41,6 +41,11 @@ jobs:
           name: GraphiteDock-Windows-x64
           path: dist/*
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tray-Render-Tests
+          path: build-windows/tray-*.bgra
+          retention-days: 3
   publish:
     if: github.event_name == 'release' && github.event.action == 'published'
     needs: build
