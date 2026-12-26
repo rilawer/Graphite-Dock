@@ -14,7 +14,7 @@ if exist stage goto occupied
 cmake --install build-windows --config Release --prefix "%CD%\stage" || goto failed
 if not exist dist mkdir dist
 "%ISCC%" installer\GraphiteDock.iss || goto failed
-powershell -NoProfile -Command "$ErrorActionPreference='Stop'; Compress-Archive -Path 'stage\*' -DestinationPath 'dist\GraphiteDock-Portable.zip' -Force; Get-FileHash -Path 'dist\GraphiteDock-Setup.exe','dist\GraphiteDock-Portable.zip' | ForEach-Object { $_.Hash + '  ' + (Split-Path $_.Path -Leaf) } | Set-Content -Encoding ASCII dist\SHA256SUMS.txt" || goto failed
+cmake -P installer/Package.cmake || goto failed
 move stage "build-windows\packaged-%RANDOM%-%RANDOM%" >nul || goto failed
 echo Packages ready in dist
 popd

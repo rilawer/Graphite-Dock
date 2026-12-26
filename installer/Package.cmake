@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.24)
+file(GLOB payload RELATIVE "${CMAKE_CURRENT_SOURCE_DIR}/stage" "stage/*")
+if(NOT "GraphiteDock.exe" IN_LIST payload)
+    message(FATAL_ERROR "Missing application in stage")
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar cf ../dist/GraphiteDock-Portable.zip --format=zip -- ${payload}
+                WORKING_DIRECTORY stage COMMAND_ERROR_IS_FATAL ANY)
+set(sums "")
+foreach(name IN ITEMS GraphiteDock-Setup.exe GraphiteDock-Portable.zip)
+    file(SHA256 "dist/${name}" digest)
+    string(APPEND sums "${digest}  ${name}\n")
+endforeach()
+file(WRITE "dist/SHA256SUMS.txt" "${sums}")
