@@ -1,0 +1,18 @@
+#pragma once
+#include <windows.h>
+#include <string>
+
+namespace taskbar {
+inline constexpr wchar_t argument[]=L"--taskbar-guard=";
+inline constexpr UINT_PTR timer=7;
+inline constexpr int toggleKey=0x3040;
+inline constexpr DWORD emergency=11;
+int guard(const wchar_t* parentId);
+bool enable(HWND dock);
+void disable();
+void reveal(bool show);
+bool enabled();
+bool revealed();
+bool hidden();
+DWORD health();
+}

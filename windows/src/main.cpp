@@ -1,3 +1,4 @@
+#include "platform/Taskbar.h"
 #include "ui/PanelRules.h"
 #include "performance/Policy.h"
 #include "platform/WindowEvents.h"
@@ -386,6 +387,7 @@ enum SettingsControlId : int {
     SettingsOpenAppsId = 5502,
     SettingsOpenIconThemesId = 5504,
     SettingsAutoStartId = 5510,
+    SettingsReplaceId = 5511,
     SettingsApplyId = 5901,
     SettingsSaveCloseId = 5902,
     SettingsCancelId = 5903,
@@ -421,7 +423,7 @@ struct SettingsCenterControls {
     HWND jellyInertiaValue{};
     HWND musicApp{};
     std::vector<std::wstring> musicKeys;
-    HWND autoStartCheck{};
+    HWND autoStartCheck{}, replaceCheck{};
     HWND status{};
     std::vector<HWND> pageControls[SettingsPageCount];
 };
@@ -466,6 +468,60 @@ static int HitTestItem(POINT point);
 
 static fs::path ConfigFile(const wchar_t* name) {
     return g_configRoot / name;
+}
+
+static bool g_taskbarHidden=false;
+static void SetDockVisibleFromTray(HWND hwnd,bool visible);
+static void RefreshTaskbarLayout() {
+    const bool now=taskbar::hidden();
+    if(now==g_taskbarHidden) return;
+    g_taskbarHidden=now;
+    LayoutWindow();
+    DrawDock();
+}
+static void ToggleNativeTray() {
+    if(!taskbar::enabled()) return;
+    if(g_trayDockManuallyHidden) SetDockVisibleFromTray(g_hwnd,true);
+    taskbar::reveal(!taskbar::revealed());
+    RefreshTaskbarLayout();
+}
+static bool SaveTaskbarMode(bool replace) {
+    return WriteSettingsFileAtomically(ConfigFile(L"taskbar.txt"),replace?"replace\r\n":"dock\r\n");
+}
+static void StopReplacement(DWORD reason) {
+    taskbar::disable();
+    const bool saved=SaveTaskbarMode(false);
+    RefreshTaskbarLayout();
+    if(g_settingsReady && g_settingsControls.replaceCheck)
+        settingsui::check(g_settingsControls.replaceCheck,false);
+    if(!saved) {
+        MessageBoxW(g_settingsHwnd,L"Проверьте доступ к taskbar.txt. Отключение режима не сохранено.",
+                    L"Graphite Dock",MB_ICONWARNING);
+    } else if(reason!=taskbar::emergency) {
+        MessageBoxW(g_settingsHwnd,reason==3?
+            L"Ctrl+Alt+F11 уже используется. Режим замены отключён.":
+            L"Не удалось управлять панелью задач Windows. Режим замены отключён.",
+            L"Graphite Dock",MB_ICONWARNING);
+    }
+}
+static bool ApplyTaskbarMode(HWND owner,bool replace) {
+    if(replace==taskbar::enabled()) return true;
+    if(replace) {
+        if(g_trayDockManuallyHidden) SetDockVisibleFromTray(g_hwnd,true);
+        if(!taskbar::enable(g_hwnd)) {
+            MessageBoxW(owner,L"Не удалось запустить защиту панели задач. Проверьте, свободно ли Ctrl+Alt+T.",
+                        L"Graphite Dock",MB_ICONWARNING);
+            return false;
+        }
+    } else taskbar::disable();
+    if(!SaveTaskbarMode(replace)) {
+        taskbar::disable();
+        RefreshTaskbarLayout();
+        MessageBoxW(owner,L"Не удалось сохранить режим панели задач в taskbar.txt.",L"Graphite Dock",MB_ICONWARNING);
+        return false;
+    }
+    RefreshTaskbarLayout();
+    return true;
 }
 
 static void LoadBehaviorSettings() {
@@ -2194,7 +2250,10 @@ static bool SavePlayer(HWND owner, const std::wstring& key, const std::wstring& 
 }
 
 static void SetSettingsPage(int page);
-static constexpr UINT menuPage=7200,menuDiagnostics=7240;
+static constexpr UINT menuPage=7200,menuDiagnostics=7240,menuTray=7241;
+static DarkDockMenuEntry NativeTrayEntry() {
+    return {menuTray,taskbar::revealed()?L"Скрыть панель Windows":L"Показать трей Windows",true,false,L"\uE7F4"};
+}
 static DarkDockMenuEntry PageChoices() {
     return {0,L"Перейти к разделу",true,false,L"\uE8FD",{
         {menuPage+SettingsAppearance,L"Оформление",true,false,L"\uE790"},
@@ -2206,6 +2265,7 @@ static DarkDockMenuEntry PageChoices() {
     }};
 }
 static bool RouteMenuShortcut(HWND hwnd,UINT command) {
+    if(command==menuTray) {ToggleNativeTray();return true;}
     if(command==menuDiagnostics) {
         diagnostics::show(hwnd,g_items.size(),g_renderer.iconCount());
         return true;
@@ -2285,6 +2345,7 @@ static void ShowDockContextMenu(HWND hwnd, POINT clientPoint) {
 
     POINT screenPoint=clientPoint;
     ClientToScreen(hwnd,&screenPoint);
+    if(taskbar::enabled()) entries.push_back(NativeTrayEntry());
     const auto showActions=[&]() -> UINT {
         const auto it=std::find_if(g_items.begin(),g_items.end(),[itemId](const DockItem& i) {
             return i.id==itemId && !i.removing;
@@ -4212,8 +4273,10 @@ static void LayoutWindow() {
     g_dockMonitorInfo = MONITORINFO{ sizeof(MONITORINFO) };
     if (!GetMonitorInfoW(monitor, &g_dockMonitorInfo)) return;
 
-    const RECT work = g_dockMonitorInfo.rcWork;
     const RECT bounds = g_dockMonitorInfo.rcMonitor;
+    RECT work = g_dockMonitorInfo.rcWork;
+    // Windows 11 reserves a strip at the bottom. Only adjust our own window.
+    if(g_taskbarHidden) work.bottom=bounds.bottom;
     const int workWidth = work.right - work.left;
     const int workHeight = work.bottom - work.top;
     int x = 0;
@@ -5002,7 +5065,10 @@ static void CreateSettingsCenterControls(HWND hwnd) {
     button(SettingsGeneral,250,284,281,L"Открыть папку настроек",SettingsOpenConfigId);
     button(SettingsGeneral,551,284,283,L"Закреплённые приложения",SettingsOpenAppsId);
     const auto version=L"Graphite Dock для Windows 11   /   "+Utf8ToWide(GRAPHITE_DOCK_VERSION);
-    CreateSettingsLabel(hwnd,SettingsGeneral,version.c_str(),250,440,584);
+    c.replaceCheck=toggle(SettingsGeneral,332,L"Заменить панель задач Windows (экспериментально)",SettingsReplaceId,taskbar::enabled());
+    CreateSettingsLabel(hwnd,SettingsGeneral,L"Ctrl+Alt+T   Показать или скрыть панель с треем",250,368,584);
+    CreateSettingsLabel(hwnd,SettingsGeneral,L"Ctrl+Alt+F11   Вернуть панель и отключить замену",250,397,584);
+    CreateSettingsLabel(hwnd,SettingsGeneral,version.c_str(),250,456,584);
     auto tint=[&](int page,int y,style::Field field,const wchar_t* name) {
         CreateSettingsLabel(hwnd,page,name,250,y,221);
         button(page,480,y,218,L"",6000+2*field);
@@ -5157,6 +5223,8 @@ static bool ApplySettingsCenter(HWND owner) {
         return false;
     }
 
+    if(g_settingsControls.replaceCheck &&
+       !ApplyTaskbarMode(owner,settingsui::checked(g_settingsControls.replaceCheck))) return false;
     graphite::saved=settingsui::choice;
     g_behavior = candidate;
     SetBehaviorPeriod(g_hwnd, 90);
@@ -5645,6 +5713,8 @@ static void RemoveTrayIcon() noexcept {
 static void SetDockVisibleFromTray(HWND hwnd, bool visible) {
     if (!hwnd || !IsWindow(hwnd)) return;
     if (!visible) {
+        taskbar::reveal(true);
+        RefreshTaskbarLayout();
         g_trayDockManuallyHidden = true;
         g_glass.hide();
         HideWindowPreview();
@@ -5681,7 +5751,7 @@ static void ShowTrayContextMenu(HWND hwnd) {
     if(g_dockContextMenuOpen) return;
     POINT point{};
     if(!GetCursorPos(&point)) return;
-    const std::vector<DarkDockMenuEntry> entries={
+    std::vector<DarkDockMenuEntry> entries={
         {TrayMenuSettings,L"Настройки…",true,false,L"\uE713"},
         PageChoices(),
         {menuDiagnostics,L"Диагностика…",true,false,L"\uE9D9"},
@@ -5692,6 +5762,7 @@ static void ShowTrayContextMenu(HWND hwnd) {
         {0,L"",false,true},
         {TrayMenuExit,L"Выход",true,false,L"\uE7E8",{},true}
     };
+    if(taskbar::enabled()) entries.insert(entries.begin()+1,NativeTrayEntry());
     HideWindowPreview();
     g_dockContextMenuOpen=true;
     g_lastDockPointerAt=GetTickCount64();
@@ -5745,6 +5816,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         return 0;
     }
     switch (message) {
+    case WM_HOTKEY:
+        if(wParam==taskbar::toggleKey) ToggleNativeTray();
+        return 0;
     case kActivateExistingInstanceMessage:
         SetDockVisibleFromTray(hwnd, true);
         ShowSettingsCenter(hwnd);
@@ -5844,6 +5918,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         return 0;
 
     case WM_TIMER:
+        if(wParam==taskbar::timer) {
+            if(taskbar::enabled()) {
+                const auto code=taskbar::health();
+                if(code!=STILL_ACTIVE) StopReplacement(code);
+                else RefreshTaskbarLayout();
+            }
+            return 0;
+        }
         if (wParam == 1 && !g_animationTimerUsesWaitable) {
             UpdateDragTargetFromCursor(hwnd);
             if (g_dockVisibilityAnimating) UpdateDockVisibilityAnimation(hwnd);
@@ -6187,6 +6269,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         return 0;
 
     case WM_DESTROY:
+        taskbar::disable();
         g_glass.destroy();
         RemoveTrayIcon();
         KillTimer(hwnd, kShellRecoveryTimerId);
@@ -6243,7 +6326,9 @@ static bool HandleSettingsKey(const MSG& msg) {
     return false;
 }
 
-int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
+    if(args && !wcsncmp(args,taskbar::argument,std::size(taskbar::argument)-1))
+        return taskbar::guard(args+std::size(taskbar::argument)-1);
     ScopedSingleInstanceMutex singleInstance;
     SetLastError(ERROR_SUCCESS);
     singleInstance.handle = CreateMutexW(nullptr, TRUE, kSingleInstanceMutexName);
@@ -6406,6 +6491,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     DrawDock();
     if (!AddTrayIcon(g_hwnd)) SetTimer(g_hwnd, kShellRecoveryTimerId, 1500, nullptr);
 
+    const auto modeLines=ReadUtf8Lines(ConfigFile(L"taskbar.txt"));
+    if(modeLines.size()==1 && modeLines.front()==L"replace" && !taskbar::enable(g_hwnd))
+        StopReplacement(1);
+
     MSG message{};
     int messageResult = 0;
     bool quitRequested = false;
@@ -6462,6 +6551,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         if (messageResult == 0) messageResult = static_cast<int>(message.wParam);
     }
 
+    taskbar::disable();
     EndAnimationTimerResolution();
     activation::stop();
     windowevents::stop();

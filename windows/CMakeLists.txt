@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GraphiteDockWindows VERSION 0.29.3 LANGUAGES CXX)
+project(GraphiteDockWindows VERSION 0.30.0 LANGUAGES CXX)
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
@@ -14,6 +14,7 @@ if(WIN32)
         src/ui/ContextMenu.cpp
         src/settings/Config.cpp
         src/platform/Startup.cpp
+        src/platform/Taskbar.cpp
         src/diagnostics/Report.cpp
         src/graphics/DockBackBuffer.cpp
         src/main.cpp
@@ -104,7 +105,7 @@ if(GRAPHITE_BUILD_TESTS)
     enable_testing()
     set(suites DockRulesTests ActivationTests MusicTests StyleTests MotionTests CoreTests PerformanceTests PreferencesTests PopupRulesTests PanelTests)
     if(WIN32)
-        list(APPEND suites HiddenWindowTest WindowsResourcesTest PopupResourcesTest)
+        list(APPEND suites HiddenWindowTest WindowsResourcesTest PopupResourcesTest TaskbarTest)
     endif()
     foreach(suite IN LISTS suites)
         add_executable(${suite} tests/${suite}.cpp)
@@ -118,6 +119,10 @@ if(GRAPHITE_BUILD_TESTS)
         add_test(NAME ${suite} COMMAND ${suite})
     endforeach()
     if(WIN32)
+        target_sources(TaskbarTest PRIVATE src/platform/Taskbar.cpp src/platform/Startup.cpp)
+        target_compile_definitions(TaskbarTest PRIVATE GRAPHITE_TASKBAR_TEST UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
+        target_link_libraries(TaskbarTest PRIVATE user32 advapi32 shell32)
+        set_tests_properties(TaskbarTest PROPERTIES TIMEOUT 40)
         target_sources(PopupResourcesTest PRIVATE src/graphics/DockBackBuffer.cpp src/ui/ContextMenu.cpp)
         target_compile_definitions(PopupResourcesTest PRIVATE GRAPHITE_POPUP_TEST UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN WINVER=0x0A00 _WIN32_WINNT=0x0A00)
         target_link_libraries(PopupResourcesTest PRIVATE user32 gdi32 dwmapi)

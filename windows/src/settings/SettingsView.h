@@ -23,7 +23,7 @@ constexpr const wchar_t* hints[]={
     L"Выберите край экрана и условия, при которых док скрывается.",
     L"Настройте скорость движения и реакцию значков на перетаскивание.",
     L"Управляйте воспроизведением правой кнопкой мыши на значке плеера.",
-    L"Автозапуск, расположение файлов и закреплённые приложения.",
+    L"Автозапуск, файлы и замена панели задач Windows.",
     L"Настройте контур, тени и отступы. Прозрачность меняется в «Оформлении».",
     L"Метки под значками показывают открытые окна.",
     L"Отделите закреплённые приложения от остальных открытых окон.",
@@ -211,7 +211,7 @@ void paint(HWND hwnd,PaintPreview paintPreview) {
     EndPaint(hwnd,&ps);
 }
 inline bool isSwitch(int id) {
-    return id==motionId || id==6024 || id==5109 || id==5303 || id==5308 || id==5510;
+    return id==motionId || id==6024 || id==5109 || id==5303 || id==5308 || id==5510 || id==5511;
 }
 inline bool checked(HWND hwnd) { return hwnd && SendMessageW(hwnd,BM_GETCHECK,0,0)==BST_CHECKED; }
 inline void check(HWND hwnd,bool on) {
