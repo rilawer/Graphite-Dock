@@ -74,6 +74,7 @@ void exercise(HWND owner) {
         send(r.right/2-px(68),px(22),true);
         assert(right && last==L"21" && actions==before+1 && !native());
         assert(render()>collapsedHeight);
+        GetClientRect(panel,&r);
         succeed=false;
         send(px(56),r.bottom-px(22),false);
         assert(!right && last==L"0" && actions==before+2 && !native());
@@ -91,6 +92,14 @@ void exercise(HWND owner) {
         drag(changed.right/2-px(68),px(22));
         GetClientRect(panel,&changed);
         assert(changed.right==r.right && actions==before+2 && !native());
+        auto pin=MAKELPARAM(px(56),r.bottom-px(22));
+        SendMessageW(panel,WM_LBUTTONDOWN,MK_LBUTTON,pin);
+        SendMessageW(panel,WM_LBUTTONUP,0,pin);
+        SendMessageW(panel,WM_LBUTTONDBLCLK,MK_LBUTTON,pin);
+        SendMessageW(panel,WM_LBUTTONUP,0,pin);
+        SendMessageW(panel,WM_TIMER,6,0);
+        tray::sync(owner,true,{});
+        assert(actions==before+3 && !native());
         send(px(22),r.bottom-px(22),false);
     } else {
         click(0,2);

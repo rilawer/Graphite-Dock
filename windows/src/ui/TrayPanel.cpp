@@ -50,6 +50,7 @@ struct Panel {
     DockBackBuffer buffer;
     Painter painter;
     Status status;
+    std::shared_ptr<DeviceTask> devices;
     ULONGLONG deviceAt{};
     int visible{},pending=none;
     POINT start{};
@@ -205,8 +206,10 @@ struct Panel {
         };
         for(auto& c:cells) {
             auto r=c.rect;
+            painter.background=graphite::sidebar;
             if(c.key==hot || (c.key==expand && open)) {
-                SetDCBrushColor(dc,c.key==down?graphite::rule:graphite::field);
+                painter.background=c.key==down?graphite::rule:graphite::field;
+                SetDCBrushColor(dc,painter.background);
                 RoundRect(dc,r.left,r.top,r.right,r.bottom,px(14),px(14));
             }
             if(c.key>=0) {
@@ -320,8 +323,29 @@ struct Panel {
         if(!action->ready && GetTickCount64()<deadline) return;
         KillTimer(window,resultTimer);
         action->cancelled=true;
-        if(!action->ready || !action->success) unavailable();
-        action.reset();
+        auto completed=std::move(action);
+        if(completed->ready && completed->success) return;
+#ifndef GRAPHITE_TRAY_TEST
+        RECT rect{};
+        POINT pos{};
+        GetWindowRect(window,&rect);
+        GetCursorPos(&pos);
+        if(completed->context && PtInRect(&rect,pos)) {
+            auto id=token(completed->target);
+            auto choice=TrackDarkDockMenu(dock,{rect,popup::Side::Above},
+                {{1,L"Открыть окно"},{2,L"Переместить значок"},{3,L"Показать трей Windows"}},
+                completed->target.name,completed->target.icon.get());
+            if(!window) return;
+            if(choice==3) {fallback();return;}
+            int i=uniqueIndex(items,completed->target.name);
+            if(i>=0 && token(items[i])==id) {
+                if(choice==1) click(i,false);
+                if(choice==2) move(i,-1,i>=visible);
+            }
+            return;
+        }
+#endif
+        unavailable();
     }
     void update() {
         pollAction();
@@ -329,7 +353,14 @@ struct Panel {
         auto old=status;
         status.read();
 #ifndef GRAPHITE_TRAY_TEST
-        if(now>=deviceAt && down==none) {status.devices(); deviceAt=now+3000;}
+        if(devices && devices->ready && down==none && hot==none) {
+            status.mic=devices->data.mic;
+            status.online=devices->data.online;
+            status.volume=devices->data.volume;
+            status.mute=devices->data.mute;
+            devices.reset();
+        }
+        if(!devices && now>=deviceAt) {devices=DeviceTask::begin();deviceAt=now+3000;}
 #endif
         if(status!=old) InvalidateRect(window,nullptr,FALSE);
         // Keep the target under the pointer stable until the gesture ends.
@@ -355,7 +386,7 @@ struct Panel {
         if(action) action->cancelled=true;
         action.reset();scan.reset();
         items.clear();cells.clear();
-        pending=none;painter={};buffer.reset();deviceAt=0;visible=0;dragging=false;
+        devices.reset();pending=none;painter={};buffer.reset();deviceAt=0;visible=0;dragging=false;
         open=false;page=0;refreshAt=0;down=none;
         window=dock=nullptr;
     }

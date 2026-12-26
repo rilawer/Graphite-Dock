@@ -7,6 +7,8 @@
 #include <wrl/client.h>
 #include <wininet.h>
 #include <string>
+#include <memory>
+#include <atomic>
 namespace tray {
 constexpr int sound=-6,network=-7,language=-8,calendar=-9,microphone=-10;
 struct Status {
@@ -61,6 +63,25 @@ struct Status {
                    state==AudioSessionStateActive){mic=true;return;}
             }
         }
+    }
+};
+// Audio endpoints can take time to respond when devices disconnect.
+struct DeviceTask {
+    Status data;
+    std::atomic<bool> ready{};
+    static void CALLBACK probe(PTP_CALLBACK_INSTANCE,void* context) {
+        std::unique_ptr<std::shared_ptr<DeviceTask>> holder(static_cast<std::shared_ptr<DeviceTask>*>(context));
+        if(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) {
+            (**holder).data.devices();
+            CoUninitialize();
+        }
+        (**holder).ready=true;
+    }
+    static std::shared_ptr<DeviceTask> begin() {
+        auto result=std::make_shared<DeviceTask>();
+        auto holder=new std::shared_ptr<DeviceTask>(result);
+        if(!TrySubmitThreadpoolCallback(probe,holder,nullptr)) {delete holder;return {};}
+        return result;
     }
 };
 inline void shortcut(WORD key,bool win=true) {
