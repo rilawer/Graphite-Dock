@@ -6579,6 +6579,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
         if (messageResult == 0) messageResult = static_cast<int>(message.wParam);
     }
 
+    tray::close();
     taskbar::disable();
     EndAnimationTimerResolution();
     activation::stop();

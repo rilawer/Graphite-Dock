@@ -116,14 +116,20 @@ std::vector<Button> buttons() {
     ComPtr<IUIAutomation> automation;
     if(FAILED(CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,
              IID_PPV_ARGS(automation.GetAddressOf())))) return {};
+    auto property=[&](PROPERTYID id,LPCWSTR text) {
+        ComPtr<IUIAutomationCondition> condition;
+        VARIANT value{};
+        value.vt=VT_BSTR;
+        value.bstrVal=SysAllocString(text);
+        if(value.bstrVal) automation->CreatePropertyCondition(id,value,&condition);
+        VariantClear(&value);
+        return condition;
+    };
+    auto byId=property(UIA_AutomationIdPropertyId,L"NotifyItemIcon");
+    auto byClass=property(UIA_ClassNamePropertyId,L"SystemTray.NotifyIconView");
     ComPtr<IUIAutomationCondition> match;
-    VARIANT value{};
-    value.vt=VT_BSTR;
-    value.bstrVal=SysAllocString(L"NotifyItemIcon");
-    if(!value.bstrVal) return {};
-    auto hr=automation->CreatePropertyCondition(UIA_AutomationIdPropertyId,value,&match);
-    VariantClear(&value);
-    if(FAILED(hr)) return {};
+    if(!byId || !byClass || FAILED(automation->CreateOrCondition(byId.Get(),byClass.Get(),&match)))
+        return {};
     for(auto cls:{L"Shell_TrayWnd",L"TopLevelWindowForOverflowXamlIsland",L"NotifyIconOverflowWindow"}) {
         HWND root=FindWindowW(cls,nullptr);
         if(process(root)!=shell) continue;

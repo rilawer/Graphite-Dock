@@ -7,6 +7,7 @@
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <cstdint>
+#include <cwchar>
 #include <utility>
 
 namespace tray {
@@ -77,8 +78,11 @@ struct Panel {
         RECT old{};
         GetWindowRect(window,&old);
         if(!EqualRect(&rect,&old) || !IsWindowVisible(window)) {
-            SetWindowPos(window,HWND_TOPMOST,rect.left,rect.top,width,height,
-                         SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER);
+            UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
+#ifndef GRAPHITE_TRAY_TEST
+            flags|=SWP_SHOWWINDOW;
+#endif
+            SetWindowPos(window,HWND_TOPMOST,rect.left,rect.top,width,height,flags);
         }
     }
     void resetLayout() {
@@ -213,12 +217,27 @@ struct Panel {
     }
 };
 Panel panel;
+bool fullscreen() {
+    HWND fg=GetForegroundWindow();
+    if(!fg || fg==GetShellWindow() || fg==GetDesktopWindow() || IsIconic(fg)) return false;
+    wchar_t kind[64]{};
+    GetClassNameW(fg,kind,64);
+    if(!wcscmp(kind,L"WorkerW") || !wcscmp(kind,L"Progman")) return false;
+    RECT bounds{};
+    MONITORINFO m{sizeof(m)};
+    return GetWindowRect(fg,&bounds) &&
+           GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&m) &&
+           EqualRect(&bounds,&m.rcMonitor) && !(GetWindowLongPtrW(fg,GWL_STYLE)&WS_CAPTION);
+}
 LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     auto& p=panel;
     POINT point{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
     switch(msg) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_ERASEBKGND:return 1;
+    case WM_PRINTCLIENT:
+        if(w) p.paint(reinterpret_cast<HDC>(w));
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         auto dc=BeginPaint(hwnd,&ps);
@@ -278,6 +297,16 @@ void close() {
 }
 void sync(HWND dock,bool visible,const RECT& dockRect) {
     if(!visible) {close();return;}
+#ifndef GRAPHITE_TRAY_TEST
+    if(fullscreen()) {
+        if(panel.window && IsWindowVisible(panel.window)) {
+            panel.clearHover();
+            panel.open=false;
+            ShowWindow(panel.window,SW_HIDE);
+        }
+        return;
+    }
+#endif
     if(!panel.window) {
         WNDCLASSW cls{};
         cls.lpfnWndProc=procedure;
