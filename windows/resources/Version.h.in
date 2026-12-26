@@ -1,0 +1,2 @@
+#pragma once
+#define GRAPHITE_VERSION_W L"@PROJECT_VERSION@"

@@ -1,0 +1,20 @@
+# Graphite Dock 0.13.4 dock behavior settings.
+# mode: always-visible | auto-hide | hide-on-overlap
+mode=always-visible
+# position: bottom | top | left | right
+position=bottom
+edge_margin=0
+alignment_offset=0
+hide_delay_ms=550
+animation_ms=380
+# Panel surface opacity: 0 = fully transparent, 100 = selected theme opacity.
+panel_opacity=0
+# Icon size and free space between icon slots, in DIPs (scaled per monitor DPI).
+icon_size=48
+icon_spacing=12
+# One-time migration marker for the compact dock layout.
+layout_profile=whitesur-compact-v1
+# Subtle jelly squash/stretch while dragging icons.
+jelly_enabled=true
+jelly_strength=65
+jelly_inertia=65

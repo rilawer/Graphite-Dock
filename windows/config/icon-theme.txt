@@ -1,0 +1,2 @@
+# Icon style used by Graphite Dock. Available built-in styles: WhiteSur, System.
+WhiteSur

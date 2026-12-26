@@ -1,0 +1,45 @@
+#include "ui/PopupRules.h"
+#include <cassert>
+#include <vector>
+#include <iostream>
+
+struct Item { bool enabled,separator; };
+int main() {
+    using namespace popup;
+    const std::vector<Item> rows{{false,true},{true,false},{false,false},{true,false},{false,true}};
+    assert(next(rows,-1,1)==1 && next(rows,-1,-1)==3);
+    assert(next(rows,3,1)==1 && next(rows,1,-1)==3);
+    assert(next(std::vector<Item>{},-1,1)==-1);
+    assert(next(std::vector<Item>{{false,false},{true,true}},-1,-1)==-1);
+    constexpr Rect screen{0,0,1920,1040},bottom{930,935,990,1000};
+    constexpr auto pos=place(screen,bottom,Side::Above,266,220,8);
+    static_assert(pos.bottom==927 && (pos.left+pos.right)/2==960);
+    static_assert(place(screen,bottom,Side::Below,266,220,8).bottom==927);
+    static_assert(place(screen,{10,100,60,150},Side::Left,250,180,8).left==68);
+    int tests=0;
+    for(Rect work:{screen,Rect{-1920,-123,-80,930},Rect{500,-1100,1200,-40},Rect{0,0,400,240}}) {
+        for(auto side:{Side::Above,Side::Below,Side::Right,Side::Left})
+        for(int scale:{75,100,125,150,175,200,250,300})
+        for(int x:{work.left-30,work.left,work.right-60,work.right+30})
+        for(int y:{work.top-30,work.top,work.bottom-60,work.bottom+30}) {
+            auto box=place(work,{x,y,x+60,y+60},side,266*scale/100,300*scale/100,8*scale/100);
+            assert(box.left>=work.left && box.top>=work.top);
+            assert(box.right<=work.right && box.bottom<=work.bottom);
+            assert(box.left<box.right && box.top<box.bottom);
+            ++tests;
+        }
+    }
+    static_assert(hover(239,false,false)==Hover::Waiting);
+    static_assert(hover(240,false,false)==Hover::Label);
+    static_assert(hover(319,true,false)==Hover::Waiting);
+    static_assert(hover(320,true,false)==Hover::Preview);
+    static_assert(hover(1000,false,true)==Hover::Waiting);
+    for(int duration:{fadeIn,fadeOut,hoverMs}) {
+        assert(ease(0,duration)==0 && ease(duration,duration)==1);
+        for(int i=1;i<=duration;++i) assert(ease(i,duration)>=ease(i-1,duration));
+    }
+    constexpr prefs::Choice defaults;
+    static_assert(defaults.mode==1 && defaults.accent==1);
+    assert((prefs::decode("ui1 0 0 0")==prefs::Choice{0,0,false}));
+    std::cout<<tests<<" popup positions verified\n";
+}

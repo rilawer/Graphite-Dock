@@ -1,0 +1,38 @@
+name: Windows x64
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Locate Inno Setup 6
+        shell: pwsh
+        run: |
+          $inno = "${env:ProgramFiles(x86)}\Inno Setup 6"
+          if (!(Test-Path "$inno\ISCC.exe") -or !(Test-Path "$inno\Languages\Russian.isl")) {
+            choco install innosetup --version=6.4.3 --yes --no-progress --force
+            if ($LASTEXITCODE) { throw 'Inno Setup installation failed' }
+          }
+      - name: Build, test and package
+        run: .\PACKAGE.cmd
+      - name: Test silent installation, upgrade and removal
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP 'Dock Test'
+          foreach ($n in 1,2) {
+            $p = Start-Process .\dist\GraphiteDock-Setup.exe -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$target`"" -Wait -PassThru
+            if ($p.ExitCode) { throw "Setup failed $($p.ExitCode)" }
+            foreach ($file in 'GraphiteDock.exe','config\apps.txt','assets-themes\Default\dock.theme','licenses\COPYING') {
+              if (!(Test-Path "$target\$file")) { throw "Missing $file" }
+            }
+          }
+          $p = Start-Process "$target\unins000.exe" -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($p.ExitCode -or (Test-Path "$target\GraphiteDock.exe")) { throw 'Uninstall failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GraphiteDock-0.29.3-Windows-x64
+          path: dist/*
+          if-no-files-found: error

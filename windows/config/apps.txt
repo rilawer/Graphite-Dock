@@ -1,0 +1,4 @@
+# One pinned application path per line (.exe, .lnk, .bat, .cmd, or shell:AppsFolder\<AppUserModelID>). Lines beginning with # are ignored.
+# Example:
+# C:\\Program Files\\Mozilla Firefox\\firefox.exe
+# C:\\Users\\Public\\Desktop\\Microsoft Edge.lnk

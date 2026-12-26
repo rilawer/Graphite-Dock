@@ -1,0 +1,3 @@
+# WhiteSur source artwork is imported by windows/IMPORT-WHITESUR.cmd.
+# The importer writes executable-to-PNG mappings into the user theme folder.
+# Manual example: exe:firefox.exe=icons/firefox.png
