@@ -1,5 +1,10 @@
 name: Windows x64
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
 permissions:
   contents: read
 jobs:
@@ -33,6 +38,24 @@ jobs:
           if ($p.ExitCode -or (Test-Path "$target\GraphiteDock.exe")) { throw 'Uninstall failed' }
       - uses: actions/upload-artifact@v4
         with:
-          name: GraphiteDock-0.29.3-Windows-x64
+          name: GraphiteDock-Windows-x64
           path: dist/*
           if-no-files-found: error
+  publish:
+    if: github.event_name == 'release' && github.event.action == 'published'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: GraphiteDock-Windows-x64
+          path: dist
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          gh release upload "$RELEASE_TAG" dist/GraphiteDock-Setup.exe dist/GraphiteDock-Portable.zip dist/SHA256SUMS.txt --clobber
