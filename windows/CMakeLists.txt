@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GraphiteDockWindows VERSION 0.30.0 LANGUAGES CXX)
+project(GraphiteDockWindows VERSION 0.31.0 LANGUAGES CXX)
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
@@ -12,6 +12,8 @@ if(WIN32)
     add_executable(GraphiteDock WIN32
         "${CMAKE_CURRENT_BINARY_DIR}/Product.rc"
         src/ui/ContextMenu.cpp
+        src/ui/TrayPanel.cpp
+        src/platform/TraySource.cpp
         src/settings/Config.cpp
         src/platform/Startup.cpp
         src/platform/Taskbar.cpp
@@ -57,6 +59,8 @@ if(WIN32)
         gdi32
         msimg32
         ole32
+        oleaut32
+        uiautomationcore
         winmm
         comctl32
         advapi32
@@ -103,7 +107,7 @@ endif()
 
 if(GRAPHITE_BUILD_TESTS)
     enable_testing()
-    set(suites DockRulesTests ActivationTests MusicTests StyleTests MotionTests CoreTests PerformanceTests PreferencesTests PopupRulesTests PanelTests)
+    set(suites DockRulesTests ActivationTests MusicTests StyleTests MotionTests CoreTests PerformanceTests PreferencesTests PopupRulesTests PanelTests TrayRulesTests)
     if(WIN32)
         list(APPEND suites HiddenWindowTest WindowsResourcesTest PopupResourcesTest TaskbarTest)
     endif()

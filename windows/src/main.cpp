@@ -1,4 +1,5 @@
 #include "platform/Taskbar.h"
+#include "ui/TrayPanel.h"
 #include "ui/PanelRules.h"
 #include "performance/Policy.h"
 #include "platform/WindowEvents.h"
@@ -475,10 +476,12 @@ static bool g_taskbarHidden=false;
 static void SetDockVisibleFromTray(HWND hwnd,bool visible);
 static void RefreshTaskbarLayout() {
     const bool now=taskbar::hidden();
-    if(now==g_taskbarHidden) return;
-    g_taskbarHidden=now;
-    LayoutWindow();
-    DrawDock();
+    if(now!=g_taskbarHidden) {
+        g_taskbarHidden=now;
+        LayoutWindow();
+        DrawDock();
+    }
+    tray::sync(g_hwnd,now && !g_trayDockManuallyHidden,g_dockVisualRect);
 }
 static void ToggleNativeTray() {
     if(!taskbar::enabled()) return;
@@ -5820,6 +5823,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
     case WM_HOTKEY:
         if(wParam==taskbar::toggleKey) ToggleNativeTray();
         return 0;
+    case tray::requestNative:
+        if(taskbar::hidden()) ToggleNativeTray();
+        return 0;
     case kRestoreTaskbarMessage:
         StopReplacement(taskbar::emergency);
         return taskbar::restoreNative()?1:0;
@@ -6273,6 +6279,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         return 0;
 
     case WM_DESTROY:
+        tray::close();
         taskbar::disable();
         g_glass.destroy();
         RemoveTrayIcon();
