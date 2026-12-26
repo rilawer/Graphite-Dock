@@ -7,7 +7,7 @@ if not exist "%ISCC%" (
   echo Install Inno Setup 6.3+ with Russian language support or set ISCC to ISCC.exe
   goto failed
 )
-cmake -S windows -B build-windows -G "Visual Studio 17 2022" -A x64 -DGRAPHITE_BUILD_TESTS=ON || goto failed
+cmake -S windows -B build-windows -A x64 -DGRAPHITE_BUILD_TESTS=ON || goto failed
 cmake --build build-windows --config Release --parallel || goto failed
 ctest --test-dir build-windows -C Release --output-on-failure || goto failed
 if exist stage goto occupied
