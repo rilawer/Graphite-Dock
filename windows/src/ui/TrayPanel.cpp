@@ -9,13 +9,16 @@
 #include <cstdint>
 #include <cwchar>
 #include <utility>
+#include "ui/TraySystem.h"
+#include "ui/TrayGraphics.h"
+#include <map>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 
 namespace tray {
 namespace {
-constexpr int none=-1,expand=-2,native=-3,prev=-4,next=-5;
+constexpr int none=-1,expand=-2,prev=-4,next=-5;
 constexpr UINT_PTR hoverTimer=1,leaveTimer=2,resultTimer=3;
 constexpr wchar_t className[]=L"GraphiteDock.TrayPanel";
 struct Cell {int key; RECT rect;};
@@ -45,6 +48,58 @@ struct Panel {
     bool open{},tip{},initial{};
     ULONGLONG fade{};
     DockBackBuffer buffer;
+    Painter painter;
+    Status status;
+    ULONGLONG deviceAt{};
+    int visible{};
+    POINT start{};
+    bool dragging{};
+    int hidden() const {return size()-visible;}
+    using Token=unsigned long long;
+    std::map<Token,std::pair<int,int>> order;
+    static Token token(const Item& item) {
+        wchar_t guid[40]{};
+        StringFromGUID2(item.guid,guid,40);
+        auto key=item.guid!=GUID_NULL?std::wstring(guid):
+            item.image.empty()?item.name:item.image+L"#"+std::to_wstring(item.id);
+        Token value=14695981039346656037ULL;
+        for(auto c:key) value=(value^c)*1099511628211ULL;
+        return value;
+    }
+    void readOrder() {
+        order.clear();
+        if(logs.empty()) return;
+        std::ifstream in(logs.parent_path()/L"tray-order.txt");
+        Token id; int pin,rank;
+        while(in>>id>>pin>>rank && order.size()<2048)
+            if((pin==0 || pin==1) && rank>=0) order[id]={pin,rank};
+    }
+    void arrange() {
+        auto sortKey=[&](const Item& item){
+            auto it=order.find(token(item));
+            bool show=it==order.end()?item.promoted:it->second.first!=0;
+            return std::pair{!show,it==order.end()?INT_MAX:it->second.second};
+        };
+        std::stable_sort(items.begin(),items.end(),[&](const Item& a,const Item& b){return sortKey(a)<sortKey(b);});
+        visible=0;
+        int limit=std::max(0,(GetSystemMetrics(SM_CXSCREEN)-px(300))/px(34));
+        while(visible<size() && visible<limit && !sortKey(items[visible]).first) ++visible;
+    }
+    void move(int from,int to,bool pin) {
+        auto item=std::move(items[from]);
+        items.erase(items.begin()+from);
+        if(from<visible) --visible;
+        if(to<0) to=pin?visible:size();
+        to=std::clamp(to,pin?0:visible,pin?visible:size());
+        items.insert(items.begin()+to,std::move(item));
+        if(pin) ++visible;
+        for(int i=0;i<size();++i) order[token(items[i])]={i<visible,i};
+        if(!logs.empty()) {
+            std::ofstream out(logs.parent_path()/L"tray-order.txt");
+            for(auto& [key,pos]:order) out<<key<<" "<<pos.first<<" "<<pos.second<<"\n";
+        }
+        resetLayout();
+    }
     int px(int value) const {return MulDiv(value,dpi,96);}
     int size() const {return static_cast<int>(items.size());}
     int hit(POINT p) const {
@@ -65,24 +120,29 @@ struct Panel {
         const int unit=px(34),pad=px(5),gap=px(10);
 
         if(!open) page=0;
-        page=std::clamp(page,0,pages(size())-1);
-        const int extra=open?count(size(),page):0;
-        const int footer=pages(size())>1 && open?unit:0;
+        page=std::clamp(page,0,pages(hidden())-1);
+        const int extra=open?count(hidden(),page):0;
+        const int footer=pages(hidden())>1 && open?unit:0;
         const int more=std::max(1,(extra+columns-1)/columns)*unit+footer;
-        const int slots=std::min(size(),pinned)+2;
-        const int width=2*pad+(open?columns:slots)*unit;
+        const int slots=visible+3+(status.mic?1:0);
+        const int width=2*pad+slots*unit+px(126);
         const int height=pad*2+unit+(open?more+pad:0);
         const int bottom=height-pad-unit;
         cells.clear();
         auto cell=[&](int key,int x,int y,int span) {
             cells.push_back({key,{x,y,x+span,y+unit}});
         };
-        int x=width-pad-slots*unit;
+        int x=pad;
         cell(expand,x,bottom,unit);x+=unit;
-        for(int i=0;i<std::min(size(),pinned);++i,x+=unit) cell(i,x,bottom,unit);
-        cell(native,x,bottom,width-pad-x);
+        for(int i=0;i<visible;++i,x+=unit) cell(i,x,bottom,unit);
+        if(status.mic){cell(microphone,x,bottom,unit);x+=unit;}
+        cell(language,x,bottom,px(40));x+=px(40);
+        cell(network,x,bottom,unit);x+=unit;
+        cell(sound,x,bottom,unit);x+=unit;
+        cell(calendar,x,bottom,width-pad-x);
+        const int left=(width-columns*unit)/2;
         for(int i=0;i<extra;++i)
-            cell(first(page)+i,pad+(i%columns)*unit,pad+i/columns*unit,unit);
+            cell(visible+first(page)+i,left+(i%columns)*unit,pad+i/columns*unit,unit);
         if(footer) {
             cell(prev,pad,pad+more-unit,unit);
             cell(next,width-pad-unit,pad+more-unit,unit);
@@ -122,7 +182,7 @@ struct Panel {
             return CreateFontW(-px(height),0,0,0,FW_MEDIUM,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,face);
         };
-        auto symbols=font(15,graphite::symbols),label=font(13,graphite::face);
+        auto symbols=font(16,graphite::symbols),label=font(12,graphite::face);
         auto oldFont=SelectObject(dc,label);
         auto brush=SelectObject(dc,GetStockObject(DC_BRUSH));
         auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
@@ -139,23 +199,33 @@ struct Panel {
             }
             if(c.key>=0) {
                 auto& item=items[c.key];
-                int s=px(19);
-                if(!item.icon || !DrawIconEx(dc,(r.left+r.right-s)/2,(r.top+r.bottom-s)/2,
-                       item.icon.get(),s,s,0,nullptr,DI_NORMAL))
+                int s=px(16);
+                if(!item.icon || (!painter.icon(dc,r,item.icon.get(),s) && !DrawIconEx(dc,(r.left+r.right-s)/2,(r.top+r.bottom-s)/2,
+                       item.icon.get(),s,s,0,nullptr,DI_NORMAL)))
                     text(r,item.name.substr(0,1),label,graphite::ink);
 
             } else {
-                auto glyph=c.key==native?L"\uE7F4":c.key==prev?L"\uE76B":c.key==next?L"\uE76C":
+                if(c.key==expand && painter.arrow(dc,r,open)) continue;
+                if(c.key==calendar) {
+                    int mid=(r.bottom+r.top)/2;
+                    text({r.left,r.top,r.right,mid},status.time,label,graphite::ink);
+                    text({r.left,mid,r.right,r.bottom},status.date,label,graphite::muted);
+                    continue;
+                }
+                if(c.key==language){text(r,status.lang,label,graphite::ink);continue;}
+                auto glyph=c.key==network?(status.online?L"\uE839":L"\uF384"):
+                    c.key==sound?(status.mute || !status.volume?L"\uE74F":L"\uE767"):
+                    c.key==microphone?L"\uE720":c.key==prev?L"\uE76B":c.key==next?L"\uE76C":
                            open?L"\uE70D":L"\uE70E";
                 text(r,glyph,symbols,graphite::ink);
                 if(c.key==prev) {
                     r.left=r.right;r.right=area.right-px(5)-px(34);
-                    text(r,std::to_wstring(page+1)+L" / "+std::to_wstring(pages(size())),label,graphite::muted);
+                    text(r,std::to_wstring(page+1)+L" / "+std::to_wstring(pages(hidden())),label,graphite::muted);
                 }
             }
         }
         if(open) {
-            if(size()<=pinned) {
+            if(hidden()==0) {
                 RECT empty{px(4),px(5),area.right-px(4),px(39)};
                 text(empty,size()?L"Других значков нет":L"Значки не найдены",label,graphite::muted);
             }
@@ -174,7 +244,10 @@ struct Panel {
         for(auto& c:cells) if(c.key==hot) {
             RECT r=c.rect;
             MapWindowPoints(window,nullptr,reinterpret_cast<POINT*>(&r),2);
-            std::wstring name=hot>=0?items[hot].name:hot==native?L"Трей Windows · Ctrl+Alt+T":
+            std::wstring name=hot>=0?items[hot].name:hot==sound?(status.mute?std::wstring(L"Звук выключен"):status.volume<0?std::wstring(L"Звук"):L"Громкость "+std::to_wstring(status.volume)+L"%"):
+                hot==network?(status.online?L"Сеть подключена":L"Нет подключения"):
+                hot==calendar?L"Календарь и уведомления":hot==language?L"Переключить раскладку":
+                hot==microphone?L"Микрофон используется":
                 hot==prev?L"Предыдущая страница":hot==next?L"Следующая страница":
                 open?L"Свернуть":L"Остальные значки";
             ShowDockLabel(window,{r,popup::Side::Above},0x31000000ULL+static_cast<unsigned>(hot+5),name.substr(0,120));
@@ -183,7 +256,15 @@ struct Panel {
         }
     }
     void fallback() {PostMessageW(dock,requestNative,0,0);}
-    void click(int key,bool right) {
+    void unavailable() {
+#ifndef GRAPHITE_TRAY_TEST
+        RECT rect{};GetWindowRect(window,&rect);
+        ShowDockLabel(window,{rect,popup::Side::Above},0x3111,L"Действие недоступно · Ctrl+Alt+T для трея Windows");
+        tip=true;
+        SetTimer(window,5,2800,nullptr);
+#endif
+    }
+    void click(int key,bool right,bool twice=false) {
         if(key==none) return;
         if(key==expand && right) {
             clearHover();
@@ -192,7 +273,7 @@ struct Panel {
                 fallback();
             return;
         }
-        if(key==native) {fallback();return;}
+        if(key<=sound) {systemClick(key,right);return;}
         if(key==expand) {
             open=!open;
             if(open) {
@@ -206,17 +287,17 @@ struct Panel {
 #endif
             }
         }
-        else if(key==prev || key==next) page=(page+pages(size())+(key==prev?-1:1))%pages(size());
+        else if(key==prev || key==next) page=(page+pages(hidden())+(key==prev?-1:1))%pages(hidden());
         else if(key>=0 && !action) {
-            if(uniqueIndex(items,items[key].name)!=key) {fallback();return;}
+            if(uniqueIndex(items,items[key].name)!=key) {unavailable();return;}
             action=std::make_shared<Job>();
             action->action=true;
-            action->context=right;
+            action->context=right;action->twice=twice;
             action->target=items[key];
             deadline=GetTickCount64()+2200;
             submit(action);
             SetTimer(window,resultTimer,50,nullptr);
-            open=false;
+            clearHover();return;
         }
         resetLayout();
     }
@@ -225,18 +306,24 @@ struct Panel {
         if(!action->ready && GetTickCount64()<deadline) return;
         KillTimer(window,resultTimer);
         action->cancelled=true;
-        if(!action->ready || !action->success) fallback();
+        if(!action->ready || !action->success) unavailable();
         action.reset();
     }
     void update() {
         pollAction();
         auto now=GetTickCount64();
+        auto old=status;
+        status.read();
+#ifndef GRAPHITE_TRAY_TEST
+        if(now>=deviceAt && down==none) {status.devices(); deviceAt=now+3000;}
+#endif
+        if(status!=old) InvalidateRect(window,nullptr,FALSE);
         // Keep the target under the pointer stable until the gesture ends.
         if(scan && scan->ready && down==none && hot<0) {
             diagnose(*scan,initial);
             initial=false;
             if(scan->success && (!scan->items.empty() || items.empty() || items.front().pid)) {
-                items=std::move(scan->items);
+                items=std::move(scan->items);arrange();
                 resetLayout();
             }
             scan.reset();
@@ -254,7 +341,7 @@ struct Panel {
         if(action) action->cancelled=true;
         action.reset();scan.reset();
         items.clear();cells.clear();
-        buffer.reset();
+        painter={};buffer.reset();deviceAt=0;visible=0;dragging=false;
         open=false;page=0;refreshAt=0;down=none;
         window=dock=nullptr;
     }
@@ -292,6 +379,10 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
 
         TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};
         TrackMouseEvent(&track);
+        if(p.down>=0 && (w&MK_LBUTTON) && (abs(point.x-p.start.x)>p.px(5) || abs(point.y-p.start.y)>p.px(5))) {
+            p.dragging=true;
+            SetCursor(LoadCursorW(nullptr,IDC_SIZEALL));
+        }
         int hit=p.hit(point);
         if(hit!=p.hot) {
             p.clearHover();
@@ -307,6 +398,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_TIMER:
+        if(w==5){KillTimer(hwnd,5);p.clearHover();return 0;}
         if(w==resultTimer) {p.pollAction();return 0;}
         if(w==4) {
             auto elapsed=GetTickCount64()-p.fade;
@@ -324,7 +416,15 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         if(w==hoverTimer) p.tooltip();
         if(w==leaveTimer && p.open && p.down==none) {p.open=false;p.resetLayout();}
         return 0;
+    case WM_LBUTTONDBLCLK:
+        if(p.hit(point)>=0) {
+            if(p.action && p.action->ready) p.pollAction();
+            p.click(p.hit(point),false,true);
+            return 0;
+        }
+        [[fallthrough]];
     case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:
+        p.start=point;p.dragging=false;
         p.down=p.hit(point);
         SetCapture(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE);
@@ -335,13 +435,24 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         return 0;
     case WM_LBUTTONUP:case WM_RBUTTONUP: {
         auto key=p.down;
+        bool drag=p.dragging;
+        p.dragging=false;
         if(GetCapture()==hwnd) ReleaseCapture();
+        if(drag && key>=0) {
+            int target=p.hit(point);
+            if(target>=0 || target==expand || (target==none && p.open))
+                p.move(key,target,target>=0?target<p.visible:target==expand?key>=p.visible:false);
+            return 0;
+        }
         if(p.hit(point)==key) p.click(key,msg==WM_RBUTTONUP);
         return 0;
     }
     case WM_MOUSEWHEEL:
-        if(p.open && pages(p.size())>1) p.click(GET_WHEEL_DELTA_WPARAM(w)>0?prev:next,false);
+        ScreenToClient(hwnd,&point);
+        if(p.hit(point)==sound) shortcut(GET_WHEEL_DELTA_WPARAM(w)>0?VK_VOLUME_UP:VK_VOLUME_DOWN,false);
+        else if(p.open && pages(p.hidden())>1) p.click(GET_WHEEL_DELTA_WPARAM(w)>0?prev:next,false);
         return 0;
+    case WM_DPICHANGED: p.resetLayout();return 0;
     case WM_DESTROY: p.release();return 0;
     }
     return DefWindowProcW(hwnd,msg,w,l);
@@ -376,7 +487,7 @@ void sync(HWND dock,bool visible,const RECT& dockRect) {
 #endif
     if(!panel.window) {
         WNDCLASSW cls{};
-        cls.lpfnWndProc=procedure;
+        cls.style=CS_DBLCLKS;cls.lpfnWndProc=procedure;
         cls.lpszClassName=className;
         cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         cls.hInstance=GetModuleHandleW(nullptr);
@@ -386,7 +497,7 @@ void sync(HWND dock,bool visible,const RECT& dockRect) {
             className,L"Graphite Dock · Трей",WS_POPUP,0,0,0,0,nullptr,nullptr,cls.hInstance,nullptr);
         if(!panel.window) return;
         SetLayeredWindowAttributes(panel.window,0,255,LWA_ALPHA);
-        panel.initial=bool(warm);
+        panel.readOrder();panel.initial=bool(warm);
         if(warm) {
             panel.scan=std::move(warm);
             panel.refreshAt=GetTickCount64()+6000;

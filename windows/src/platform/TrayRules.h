@@ -4,11 +4,11 @@
 #include <vector>
 
 namespace tray {
-constexpr int pinned=3,columns=5,rows=4,capacity=columns*rows;
+constexpr int columns=5,rows=4,capacity=columns*rows;
 constexpr int pages(int total) {
-    return 1+(std::max(0,total-pinned-1)/capacity);
+    return 1+(std::max(0,total-1)/capacity);
 }
-constexpr int first(int page) { return pinned+page*capacity; }
+constexpr int first(int page) { return page*capacity; }
 constexpr int count(int total,int page) {
     return std::clamp(total-first(page),0,capacity);
 }

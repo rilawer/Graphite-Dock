@@ -1,6 +1,7 @@
 #include "ui/TrayPanel.h"
 #include "platform/TraySource.h"
 #include "ui/ContextMenu.h"
+#include <objbase.h>
 #include <cassert>
 #include <iostream>
 
@@ -20,6 +21,7 @@ void submit(const std::shared_ptr<Job>& job) {
     } else {
         for(int i=0;i<count;++i) {
             Item entry;
+            entry.promoted=count>3 && i==0;
             entry.name=std::to_wstring(i);
             entry.icon.reset(CopyIcon(LoadIconW(nullptr,IDI_APPLICATION)),DestroyIcon);
             job->items.push_back(std::move(entry));
@@ -56,30 +58,35 @@ void exercise(HWND owner) {
     };
     auto small=render();
     auto before=actions;
+    click(0,0);
+    assert(render()>small && !native());
     if(count>3) {
-        click(0,0);
+        RECT r{};
+        GetClientRect(panel,&r);
+        auto send=[&](int x,int y,bool context) {
+            SendMessageW(panel,context?WM_RBUTTONDOWN:WM_LBUTTONDOWN,0,MAKELPARAM(x,y));
+            SendMessageW(panel,context?WM_RBUTTONUP:WM_LBUTTONUP,0,MAKELPARAM(x,y));
+            tray::sync(owner,true,{});
+        };
+        auto px=[&](int n){return MulDiv(n,GetDpiForWindow(panel),96);};
+        send(r.right-px(22),px(158),false);
+        send(r.right/2-px(68),px(22),true);
+        assert(right && last==L"21" && actions==before+1 && !native());
         assert(render()>small);
-        click(4,4);
-        click(0,0,true);
-        assert(right && last==L"23" && actions==before+1 && !native());
-        assert(render()==small);
         succeed=false;
-        click(1,0);
-        assert(!right && last==L"0" && actions==before+2 && native());
+        send(px(56),r.bottom-px(22),false);
+        assert(!right && last==L"0" && actions==before+2 && !native());
         succeed=true;
-        click(4,0);
+        send(px(22),r.bottom-px(22),false);
     } else {
-        click(0,0);
-        assert(render()>small && !native());
-        click(3-count,1);
-        assert(render()==small && !native());
-        click(count+1,0);
+        click(0,1);
     }
-    assert(native());
+    assert(render()==small && !native());
     tray::sync(owner,false,{});
     assert(!IsWindow(panel));
 }
 int main() {
+    CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     HWND owner=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
     assert(owner);
     for(count=0;count<=3;++count) exercise(owner);
@@ -92,5 +99,6 @@ int main() {
     assert(GetGuiResources(self,GR_GDIOBJECTS)<=gdi+3);
     assert(GetGuiResources(self,GR_USEROBJECTS)<=user+3);
     DestroyWindow(owner);
+    CoUninitialize();
     std::cout<<"40 tray cycles with mock shell, paging, actions, fallback and GDI/USER checks passed\n";
 }

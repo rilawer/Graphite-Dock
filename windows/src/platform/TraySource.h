@@ -7,7 +7,7 @@
 
 namespace tray {
 struct Item {
-    std::wstring name;
+    std::wstring name,image;
     std::shared_ptr<HICON__> icon;
     HWND owner{};
     DWORD pid{};
@@ -17,7 +17,7 @@ struct Item {
 };
 struct Job {
     std::atomic<bool> cancelled{},ready{};
-    bool action{},context{},success{};
+    bool action{},context{},success{},twice{};
     HRESULT com=E_PENDING;
     LONG registry=-1;
     unsigned keys{},matches{},probes{};

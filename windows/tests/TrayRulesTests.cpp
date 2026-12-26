@@ -11,10 +11,10 @@ int main(){
     assert(uniqueIndex(app,L"Steam Beta")==3);
     assert(uniqueIndex(app,L"")==-1 && uniqueIndex(app,L"Tele")==-1);
     for(int n=0;n<1000;++n){
-        int total=std::min(n,pinned);
+        int total=0;
         for(int p=0;p<pages(n);++p) {
             assert(count(n,p)<=capacity);
-            if(n>pinned) assert(count(n,p)>0 && first(p)==total);
+            if(n>0) assert(count(n,p)>0 && first(p)==total);
             total+=count(n,p);
         }
         assert(total==n);

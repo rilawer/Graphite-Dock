@@ -77,6 +77,7 @@ public:
         }
         if(item.name.empty()) return S_OK;
         item.icon.reset(CopyIcon(data->icon),[](HICON h){if(h) DestroyIcon(h);});
+        if(data->image) item.image=data->image;
         item.owner=data->window;
         item.pid=pid;
         item.id=data->id;
@@ -157,19 +158,55 @@ std::vector<Button> buttons() {
     }
     return result;
 }
+// A stale tooltip must never launch a new process or pick an arbitrary window.
+bool restore(const Job& job) {
+    auto& t=job.target;
+    if(!t.pid || t.image.empty() || job.cancelled) return false;
+    HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,t.pid);
+    if(!h) return false;
+    wchar_t image[2048]{};
+    DWORD len=2048;
+    bool same=QueryFullProcessImageNameW(h,0,image,&len) && !_wcsicmp(image,t.image.c_str());
+    CloseHandle(h);
+    if(!same) return false;
+    struct Search {DWORD pid;HWND frame;int count;} search{t.pid};
+    EnumWindows([](HWND w,LPARAM l)->BOOL {
+        auto& m=*reinterpret_cast<Search*>(l);
+        if(process(w)!=m.pid || GetWindow(w,GW_OWNER) ||
+           (GetWindowLongPtrW(w,GWL_EXSTYLE)&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE))) return TRUE;
+        RECT r{};
+        if(!GetWindowTextLengthW(w) || !GetWindowRect(w,&r) ||
+           (!IsIconic(w) && (r.right-r.left<200 || r.bottom-r.top<120))) return TRUE;
+        m.frame=w;
+        return ++m.count<2;
+    },reinterpret_cast<LPARAM>(&search));
+    if(search.count!=1 || job.cancelled || process(search.frame)!=t.pid) return false;
+    ShowWindowAsync(search.frame,IsIconic(search.frame)?SW_RESTORE:SW_SHOW);
+    return SetForegroundWindow(search.frame) || IsWindowVisible(search.frame);
+}
 bool activate(const Job& job) {
+    if(job.target.owner && process(job.target.owner)!=job.target.pid) return false;
     auto list=buttons();
     int index=uniqueIndex(list,job.target.name);
-    if(index<0 || job.cancelled || (job.target.owner && process(job.target.owner)!=job.target.pid))
-        return false;
-    auto& button=list[index].element;
-    if(job.context) {
-        ComPtr<IUIAutomationElement3> element;
-        return SUCCEEDED(button.As(&element)) && !job.cancelled && element->ShowContextMenu()==S_OK;
+    if(job.cancelled) return false;
+    if(index>=0) {
+        auto& button=list[index].element;
+        if(job.context) {
+            ComPtr<IUIAutomationElement3> element;
+            return SUCCEEDED(button.As(&element)) && !job.cancelled && element->ShowContextMenu()==S_OK;
+        }
+        auto legacy=[&]{
+            ComPtr<IUIAutomationLegacyIAccessiblePattern> pattern;
+            return SUCCEEDED(button->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId,IID_PPV_ARGS(pattern.GetAddressOf())))
+                && pattern && !job.cancelled && pattern->DoDefaultAction()==S_OK;
+        };
+        if(job.twice && legacy()) return true;
+        ComPtr<IUIAutomationInvokePattern> invoke;
+        if(SUCCEEDED(button->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(invoke.GetAddressOf())))
+            && invoke && !job.cancelled && invoke->Invoke()==S_OK) return true;
+        if(!job.twice && legacy()) return true;
     }
-    ComPtr<IUIAutomationInvokePattern> invoke;
-    return SUCCEEDED(button->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(invoke.GetAddressOf())))
-        && invoke && !job.cancelled && invoke->Invoke()==S_OK;
+    return !job.context && restore(job);
 }
 void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
     std::unique_ptr<std::shared_ptr<Job>> holder(static_cast<std::shared_ptr<Job>*>(context));

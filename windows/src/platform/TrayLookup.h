@@ -102,7 +102,7 @@ inline void append(Job& job) {
             Item item;
             item.name=clean(k.text(L"InitialTooltip"));
             if(item.name.empty()) item.name=path.substr(path.find_last_of(L"\\/")+1);
-            item.guid=ref.guidItem;
+            item.image=app.image;item.guid=ref.guidItem;
             item.owner=ref.hWnd;
             item.id=ref.uID;
             item.pid=pid;
@@ -114,7 +114,7 @@ inline void append(Job& job) {
             };
             if(std::none_of(job.items.begin(),job.items.end(),same)) {
                 SHFILEINFOW info{};
-                if(SHGetFileInfoW(app.image.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_SMALLICON))
+                if(SHGetFileInfoW(app.image.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON))
                     item.icon.reset(info.hIcon,DestroyIcon);
                 job.items.push_back(std::move(item));
             }
