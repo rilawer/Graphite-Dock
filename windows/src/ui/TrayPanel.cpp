@@ -137,6 +137,9 @@ struct Panel {
     }
     int px(int value) const {return MulDiv(value,dpi,96);}
     int size() const {return static_cast<int>(items.size());}
+    bool contains(POINT p) const {
+        return PtInRect(&bar,p) || (open && PtInRect(&grid,p));
+    }
     int hit(POINT p) const {
         if(closing && p.y<bar.top) return none;
         for(auto& c:cells) if(PtInRect(&c.rect,p)) return c.key;
@@ -205,6 +208,10 @@ struct Panel {
             flags|=SWP_SHOWWINDOW;
 #endif
             SetWindowPos(window,HWND_TOPMOST,rect.left,rect.top,width,height,flags);
+#ifndef GRAPHITE_TRAY_TEST
+            // A new layered window needs its first alpha surface before it is visible.
+            if(paint()) ValidateRect(window,nullptr);
+#endif
         }
     }
     void resetLayout() {
@@ -407,6 +414,9 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     auto& p=panel;
     POINT point{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
     switch(msg) {
+    case WM_NCHITTEST:
+        ScreenToClient(hwnd,&point);
+        return p.contains(point)?HTCLIENT:HTTRANSPARENT;
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_ERASEBKGND:return 1;
     case WM_PRINTCLIENT:
@@ -466,9 +476,9 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             return 0;
         }
         if(w==leaveTimer && p.open) {
-            POINT pos{}; RECT rect{};
-            GetCursorPos(&pos); GetWindowRect(hwnd,&rect);
-            if(PtInRect(&rect,pos) || !((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000))
+            POINT pos{};
+            GetCursorPos(&pos); ScreenToClient(hwnd,&pos);
+            if(p.contains(pos) || !((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000))
                 return 0;
         }
         KillTimer(hwnd,w);
@@ -533,7 +543,8 @@ bool checkFrames() {
         if(!p.paint()) return false;
         int w=p.buffer.width,h=p.buffer.height;
         auto pixels=static_cast<unsigned char*>(p.buffer.pixels);
-        if(!pixels || pixels[3]!=0 || w<250 || h<100) return false;
+        if(!pixels || pixels[3]!=0 || w<250 || h<100 || p.contains({0,0}) ||
+           !p.contains({w/2,p.grid.top+8}) || p.contains({w/2,(p.grid.bottom+p.bar.top)/2})) return false;
         int edges=0,ink=0;
         for(int i=0;i<w*h;++i) {
             auto a=pixels[4*i+3];
