@@ -1,4 +1,6 @@
 #include "ContextMenu.h"
+#include "TraySystem.h"
+#include "TrayGraphics.h"
 #include "Graphite.h"
 #include "Scale.h"
 #include "graphics/DockBackBuffer.h"
@@ -25,6 +27,7 @@ struct State {
     float scale=1.f,opacity{},exitOpacity{};
     HFONT body{},bold{},symbol{};
     DockBackBuffer buffer;
+    tray::Painter painter;
     GlassPanel blur;
     ~State() {
         blur.destroy();
@@ -59,62 +62,42 @@ struct State {
 State tip;
 std::uint64_t tipId{};
 bool tracking{};
-void fill(HDC dc,RECT r,COLORREF color,int corner=0) {
-    const auto b=static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-    SetDCBrushColor(dc,color);
-    if(corner) {
-        auto old=SelectObject(dc,b);
-        auto pen=SelectObject(dc,GetStockObject(NULL_PEN));
-        RoundRect(dc,r.left,r.top,r.right,r.bottom,corner*2,corner*2);
-        SelectObject(dc,pen); SelectObject(dc,old);
-    } else FillRect(dc,&r,b);
-}
-void caption(HDC dc,RECT rect,LPCWSTR text,HFONT font,COLORREF color,bool center=false) {
-    const auto old=SelectObject(dc,font);
-    SetBkMode(dc,TRANSPARENT); SetTextColor(dc,color);
-    DrawTextW(dc,text,-1,&rect,DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX|DT_END_ELLIPSIS|(center?DT_CENTER:DT_LEFT));
-    SelectObject(dc,old);
-}
 void paint(State& s,HDC out) {
-    RECT client{}; GetClientRect(s.window,&client);
-    const int w=client.right,h=client.bottom;
+    RECT area{};GetClientRect(s.window,&area);
+    int w=area.right,h=area.bottom;
     auto px=[&](int v){return s.px(v);};
-    HDC dc=s.buffer.ensure(w,h)?s.buffer.memoryDc:out;
-    const int saved=SaveDC(dc);
-    fill(dc,client,RGB(88,88,92));
-    RECT inside=client; InflateRect(&inside,-1,-1);
-    fill(dc,inside,graphite::card,px(s.label?9:12));
+    auto& g=s.painter;
+    if(!s.buffer.ensure(w,h) || !g.begin(s.buffer.memoryDc,area,px(96))) return;
+    g.surface(area,s.label?10.f:14.f);
+    auto rule=[&](int y){
+        g.target->DrawLine({float(px(14)),y+.5f},{float(w-px(14)),y+.5f},g.color(0xffffff,.13f),1);
+    };
     if(s.label) {
-        InflateRect(&inside,-px(10),0);
-        caption(dc,inside,s.title.c_str(),s.bold,graphite::ink,true);
+        InflateRect(&area,-px(9),0);
+        g.text(area,s.title,13,true);
     } else {
-        if(s.icon) DrawIconEx(dc,px(14),px(9),s.icon,px(26),px(26),0,nullptr,DI_NORMAL);
-        else caption(dc,{px(12),0,px(42),px(44)},L"\uE8B7",s.symbol,graphite::ink,true);
-        caption(dc,{px(50),0,w-px(12),px(44)},s.title.c_str(),s.bold,graphite::ink);
-        fill(dc,{px(13),px(44),w-px(13),px(44)+1},graphite::rule);
-        const float amount=s.motion && s.hoverAt?popup::ease(GetTickCount64()-s.hoverAt,popup::hoverMs):1.f;
-        for(int i=0;i<static_cast<int>(s.rows().size());++i) {
+        RECT icon{px(12),0,px(42),px(44)};
+        if(!g.icon(icon,s.icon,px(24))) g.text(icon,L"\uE8B7",16,false,0xffffff,false,true);
+        g.text({px(49),0,w-px(12),px(44)},s.title,14,true,0xffffff,true);
+        rule(px(44));
+        float amount=s.motion && s.hoverAt?popup::ease(GetTickCount64()-s.hoverAt,popup::hoverMs):1.f;
+        for(int i=0;i<int(s.rows().size());++i) {
             const auto& row=s.rows()[i];
-            const int a=s.rowY(i),b=s.rowY(i+1),mid=(a+b)/2;
-            if(row.separator) {
-                fill(dc,{px(13),mid,w-px(13),mid+1},graphite::rule);
-                continue;
-            }
-            const float light=s.hot==i?amount:s.previous==i?1.f-amount:0.f;
-            const auto tone=graphite::colors[graphite::saved.accent];
-            const auto highlight=graphite::saved.accent==1?RGB(0,104,219):graphite::mix(graphite::card,tone,48);
-            if(light>0) fill(dc,{px(6),a,w-px(6),b},
-                graphite::mix(graphite::card,highlight,static_cast<int>(light*100)),px(7));
-            const auto color=!row.enabled?graphite::muted:light>.35f?RGB(255,255,255):
-                row.danger?graphite::warning:graphite::ink;
-            caption(dc,{px(11),a,px(39),b},row.glyph,s.symbol,color,true);
-            caption(dc,{px(44),a,w-px(row.children.empty()?12:32),b},row.text.c_str(),s.body,color);
-            if(!row.children.empty()) caption(dc,{w-px(32),a,w-px(8),b},L"\uE76C",s.symbol,color,true);
+            int a=s.rowY(i),b=s.rowY(i+1);
+            if(row.separator) {rule((a+b)/2);continue;}
+            float light=s.hot==i?amount:s.previous==i?1.f-amount:0.f;
+            if(light>0) g.highlight({px(4),a,w-px(4),b},light,s.pressed==i);
+            UINT32 ink=!row.enabled?0x97979e:row.danger?0xff8480:0xf4f4f6;
+            if(row.glyph) g.text({px(11),a,px(39),b},row.glyph,15,false,ink,false,true);
+            g.text({px(44),a,w-px(row.children.empty()?12:32),b},row.text,14,false,ink,true);
+            if(!row.children.empty()) g.text({w-px(32),a,w-px(8),b},L"\uE76C",14,false,ink,false,true);
         }
     }
-    if(saved) RestoreDC(dc,saved);
-    if(dc!=out) BitBlt(out,0,0,w,h,dc,0,0,SRCCOPY);
-
+    if(!g.finish()) return;
+    if(s.offscreen) {if(out) BitBlt(out,0,0,w,h,s.buffer.memoryDc,0,0,SRCCOPY);return;}
+    POINT zero{};SIZE extent{w,h};
+    BLENDFUNCTION blend{AC_SRC_OVER,0,static_cast<BYTE>(255*s.opacity),AC_SRC_ALPHA};
+    UpdateLayeredWindow(s.window,s.buffer.screenDc,nullptr,&extent,s.buffer.memoryDc,&zero,0,&blend,ULW_ALPHA);
 }
 void place(State& s) {
     const auto a=s.anchor.area;
@@ -134,15 +117,11 @@ void place(State& s) {
         {a.left,a.top,a.right,a.bottom},s.anchor.side,width,height,gap);
     width=r.right-r.left; height=r.bottom-r.top;
     SetWindowPos(s.window,HWND_TOPMOST,r.left,r.top,width,height,SWP_NOACTIVATE|SWP_NOOWNERZORDER);
-    const int corner=s.px(s.label?10:13);
-    auto region=CreateRoundRectRgn(0,0,width+1,height+1,corner*2,corner*2);
-    if(region && !SetWindowRgn(s.window,region,TRUE)) DeleteObject(region);
-    if(!s.label && !s.offscreen) s.blur.sync(s.window,{r.left,r.top,r.right,r.bottom},true,corner);
     InvalidateRect(s.window,nullptr,FALSE);
 }
 void alpha(State& s,float value) {
     s.opacity=value;
-    SetLayeredWindowAttributes(s.window,0,static_cast<BYTE>((s.label?245:230)*value),LWA_ALPHA);
+    paint(s,nullptr);
 }
 void finish(State& s,UINT command) {
     if(s.closing || s.done) return;
@@ -267,7 +246,7 @@ bool create(State& s,HWND owner) {
     WNDCLASSEXW wc{sizeof(wc)};
     wc.hInstance=GetModuleHandleW(nullptr); wc.lpfnWndProc=procedure;
     wc.lpszClassName=className; wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
-    wc.style=CS_DROPSHADOW;
+    wc.style=0;
     if(!RegisterClassExW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return false;
     const DWORD flags=WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_LAYERED|
         (s.label?WS_EX_NOACTIVATE|WS_EX_TRANSPARENT:0);
@@ -281,7 +260,7 @@ bool create(State& s,HWND owner) {
         s.scale=std::min({s.scale,(area.right-area.left)/308.f,(area.bottom-area.top)/380.f});
     }
     s.motion=graphite::animations();s.done=false;s.closing=false;
-    s.fonts();place(s);
+    s.painter.images.clear();s.fonts();place(s);
     if(s.offscreen) { s.motion=false;return true; }
     s.born=GetTickCount64();
     alpha(s,s.motion && SetTimer(window,animation,15,nullptr)?.12f:1.f);

@@ -572,7 +572,7 @@ void D2DRenderer::InvalidateIconCache() noexcept {
 
 void D2DRenderer::PaintMarker(float x,float y,float scale,float alpha,ThemeColor color,bool vertical,UINT count) {
     if(m_style[style::Shape]==3 || FAILED(SetSolidBrushColor(ToD2DColor(color,alpha)))) return;
-    const bool bar=m_style[style::Shape]==2;
+    const bool bar=m_style[style::Shape]==2 && count==1;
     const float r=m_style[style::Size]*scale*.5f;
     count=bar?1u:std::min(count,static_cast<UINT>(48/(m_style[style::Size]+2)));
     for(UINT i=0;i<count;++i) {

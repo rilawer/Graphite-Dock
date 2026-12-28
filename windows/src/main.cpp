@@ -1,5 +1,7 @@
 #include "platform/Taskbar.h"
 #include "ui/TrayPanel.h"
+#include "ui/TraySystem.h"
+#include "ui/TrayGraphics.h"
 #include "ui/PanelRules.h"
 #include "performance/Policy.h"
 #include "platform/WindowEvents.h"
@@ -1661,14 +1663,20 @@ static void HideWindowPreview() noexcept {
     g_previewCloseStartedAt = 0;
 }
 
-static RECT FitThumbnailRect(HWND sourceWindow, const RECT& bounds) {
+static RECT FitThumbnailRect(HWND sourceWindow, const RECT& bounds,HTHUMBNAIL thumb=nullptr) {
     RECT result = bounds;
     const int width = bounds.right - bounds.left;
     const int height = bounds.bottom - bounds.top;
     if (width <= 0 || height <= 0) return result;
 
     RECT sourceRect{};
-    if (sourceWindow && GetWindowRect(sourceWindow, &sourceRect)) {
+    SIZE original{};
+    WINDOWPLACEMENT wp{sizeof(wp)};
+    if(thumb && SUCCEEDED(DwmQueryThumbnailSourceSize(thumb,&original)) && original.cx>0 && original.cy>0)
+        sourceRect={0,0,original.cx,original.cy};
+    else if(IsIconic(sourceWindow) && GetWindowPlacement(sourceWindow,&wp)) sourceRect=wp.rcNormalPosition;
+    else if(!GetWindowRect(sourceWindow,&sourceRect)) return result;
+    {
         // RECT coordinates are Win32 LONG values. Keep both std::max operands
         // as LONG, then convert the validated dimensions to the layout's int type.
         const int sourceWidth = static_cast<int>(
@@ -1699,6 +1707,7 @@ static bool UpdatePreviewThumbnailProperties(WindowPreviewCard& card) {
     DWM_THUMBNAIL_PROPERTIES properties{};
     properties.dwFlags = DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE |
                          DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY;
+    card.thumbnailRect=FitThumbnailRect(card.sourceWindow,card.thumbnailBounds,card.thumbnail);
     properties.rcDestination = card.thumbnailRect;
     properties.opacity = 255;
     properties.fVisible = TRUE;
@@ -1728,7 +1737,7 @@ static void BuildWindowPreview(DockItem& item) {
 
     const int margin = ScalePx(10.0f);
     const int gap = ScalePx(8.0f);
-    const int desiredCardHeight = ScalePx(168.0f);
+    const int desiredCardHeight = ScalePx(198.0f);
     const int thumbnailInset = ScalePx(7.0f);
     const int captionHeight = ScalePx(34.0f);
 
@@ -1761,7 +1770,7 @@ static void BuildWindowPreview(DockItem& item) {
     const int workWidth = workRight - workLeft;
     const int workHeight = workBottom - workTop;
     const int maxCardWidth = std::max(ScalePx(96.0f), workWidth - margin * 4);
-    const int cardWidth = std::min(ScalePx(236.0f), maxCardWidth);
+    const int cardWidth = std::min(ScalePx(288.0f), maxCardWidth);
     const int maxColumnsByWidth = std::max(1, (workWidth - margin * 4 + gap) /
                                                std::max(1, cardWidth + gap));
     const int columns = std::max(1, std::min<int>(
@@ -1866,7 +1875,7 @@ static void BuildWindowPreview(DockItem& item) {
             card.cardRect.bottom - ScalePx(4.0f)
         };
         card.title = GetWindowCaption(card.sourceWindow);
-        card.thumbnailRect = FitThumbnailRect(card.sourceWindow, card.thumbnailBounds);
+        card.thumbnailRect = FitThumbnailRect(card.sourceWindow, card.thumbnailBounds,card.thumbnail);
         if (IsWindow(card.sourceWindow)) {
             // Keep the card even when DWM refuses a thumbnail. Otherwise the
             // card count never matches the source-window list and the preview
@@ -1934,7 +1943,7 @@ static void ShowWindowPreviewForItem(DockItem& item) {
                 card.title = currentTitle;
                 visualContentChanged = true;
             }
-            const RECT fittedThumbnail = FitThumbnailRect(card.sourceWindow, card.thumbnailBounds);
+            const RECT fittedThumbnail = FitThumbnailRect(card.sourceWindow, card.thumbnailBounds,card.thumbnail);
             if (!SameRect(fittedThumbnail, card.thumbnailRect)) {
                 card.thumbnailRect = fittedThumbnail;
                 if (!UpdatePreviewThumbnailProperties(card) && card.thumbnail) {
@@ -1983,56 +1992,34 @@ static LRESULT CALLBACK WindowPreviewWndProc(HWND hwnd, UINT message, WPARAM wPa
         RECT client{};
         GetClientRect(hwnd,&client);
         auto dc=g_cardBuffer.ensure(client.right,client.bottom)?g_cardBuffer.memoryDc:out;
-        auto brush=static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-        auto oldBrush=SelectObject(dc,brush);
-        auto oldPen=SelectObject(dc,GetStockObject(NULL_PEN));
-        auto tile=[&](RECT r,COLORREF color,int corner) {
-            SetDCBrushColor(dc,color);
-            const int diameter=ScalePx(2.f*corner);
-            RoundRect(dc,r.left,r.top,r.right,r.bottom,diameter,diameter);
-        };
-        SetDCBrushColor(dc,graphite::background);
-        FillRect(dc,&client,brush);
-        HFONT font = CreateFontW(-std::max(10, ScalePx(13.0f)), 0, 0, 0, FW_SEMIBOLD,
-                                 FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                                 L"Segoe UI");
-        HGDIOBJ oldFont = SelectObject(dc, font);
-        SetBkMode(dc, TRANSPARENT);
-        const auto accent=graphite::colors[graphite::saved.accent];
-        int index=0;
-        for(const auto& card:g_previewCards) {
-            const bool hot=g_cardHot>=0 && g_cardHot/2==index;
-            const bool closeHot=g_cardHot==index*2+1;
-            ++index;
-            RECT face=card.cardRect;
-            if(hot) {
-                tile(face,accent,12);
-                InflateRect(&face,-ScalePx(2.f),-ScalePx(2.f));
+        static tray::Painter g;
+        if(g.begin(dc,client,GetDpiForWindow(hwnd))) {
+            g.target->Clear(D2D1::ColorF(0x1e1e22));
+            auto tile=[&](RECT r,UINT32 color,float corner) {
+                float radius=g.scale*corner;
+                g.target->FillRoundedRectangle({g.box(r),radius,radius},g.color(color));
+            };
+            int index=0;
+            for(const auto& card:g_previewCards) {
+                bool hot=g_cardHot>=0 && g_cardHot/2==index;
+                bool closeHot=g_cardHot==index*2+1;
+                ++index;
+                tile(card.cardRect,hot?0x3c3c43:0x2b2b30,12);
+                tile(card.thumbnailBounds,0x18181b,7);
+                if(!card.thumbnail) g.text(card.thumbnailBounds,IsIconic(card.sourceWindow)?
+                    L"Окно свёрнуто":L"Миниатюра недоступна",13,false,0xb7b7bf);
+                RECT title{card.cardRect.left+ScalePx(11.f),card.closeRect.top,
+                           card.closeRect.left-ScalePx(5.f),card.closeRect.bottom};
+                g.text(title,card.title.empty()?L"Окно":card.title,13,false,0xf2f2f5,true);
+                auto r=card.closeRect;
+                InflateRect(&r,-ScalePx(2.f),-ScalePx(2.f));
+                if(closeHot) tile(r,0xd64443,12);
+                float x=(r.left+r.right)*.5f,y=(r.top+r.bottom)*.5f,d=4*g.scale;
+                for(float dx:{d,-d}) g.target->DrawLine({x-dx,y-d},{x+dx,y+d},
+                    g.color(closeHot?0xffffff:0xc2c2ca),1.4f*g.scale,g.round.Get());
             }
-            tile(face,hot?graphite::mix(graphite::card,accent,15):graphite::card,11);
-            tile(card.thumbnailBounds,RGB(20,20,22),6);
-            if(!card.thumbnail) {
-                RECT empty=card.thumbnailBounds;
-                SetTextColor(dc,graphite::muted);
-                DrawTextW(dc,L"Нет миниатюры",-1,&empty,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
-            }
-            RECT title{card.cardRect.left+ScalePx(11.f),card.closeRect.top,
-                       card.closeRect.left-ScalePx(5.f),card.closeRect.bottom};
-            SetTextColor(dc,graphite::ink);
-            DrawTextW(dc,card.title.empty()?L"Окно":card.title.c_str(),-1,&title,
-                      DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
-            auto close=card.closeRect;
-            InflateRect(&close,-ScalePx(3.f),-ScalePx(3.f));
-            tile(close,closeHot?RGB(213,52,48):graphite::field,10);
-            DrawTextW(dc,L"×",1,&close,DT_SINGLELINE|DT_VCENTER|DT_CENTER);
+            if(g.finish() && dc!=out) BitBlt(out,0,0,client.right,client.bottom,dc,0,0,SRCCOPY);
         }
-        SelectObject(dc,oldPen);
-        SelectObject(dc,oldBrush);
-        if(dc!=out) BitBlt(out,0,0,client.right,client.bottom,dc,0,0,SRCCOPY);
-        SelectObject(dc, oldFont);
-        DeleteObject(font);
         EndPaint(hwnd, &paint);
         return 0;
     }
@@ -2349,6 +2336,7 @@ static void ShowDockContextMenu(HWND hwnd, POINT clientPoint) {
     if (itemId != 0) {
         entries.push_back({player?DockMenuDisableMusic:DockMenuMusic,
             player?L"Отключить плеер":L"Сделать плеером",true,false,L"\uE8D6"});
+        entries.push_back({6303,L"Открыть в новом окне",!g_items[itemIndex].path.empty(),false,L"\uE8A7"});
         if(selectedItemPinned) entries.push_back({DockMenuRemove,L"Открепить от дока",true,false,L"\uE77A"});
         else if(canPin) entries.push_back({DockMenuPinRunningApplication,L"Закрепить в доке",true,false,L"\uE718"});
         entries.push_back({6301,L"Заменить значок…",true,false,L"\uEB9F"});
@@ -2437,7 +2425,10 @@ static void ShowDockContextMenu(HWND hwnd, POINT clientPoint) {
         [itemId](const DockItem& candidate) { return candidate.id == itemId; });
     if (item == g_items.end()) return;
 
-    if (command == DockMenuCloseAllWindows) {
+    if(command==6303) {
+        if(!item->activationPending) item->activationPending=activation::enqueue(
+            {item->id,item->path,item->processPath,nullptr,0,true});
+    } else if (command == DockMenuCloseAllWindows) {
         PruneItemWindows(*item);
         CloseItemWindows(*item);
     } else if (command == DockMenuPinRunningApplication) {
@@ -2690,7 +2681,7 @@ static bool IsDesktopWindowManagerWindow(HWND hwnd, const std::wstring& processP
 static bool IsPreviewableWindow(HWND hwnd) {
     if (!hwnd || !IsWindow(hwnd) || IsOwnProcessWindow(hwnd) ||
         IsDesktopWindowManagerWindow(hwnd, {}) ||
-        !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsShellSurfaceWindow(hwnd)) return false;
+        !IsWindowVisible(hwnd) || IsShellSurfaceWindow(hwnd)) return false;
     const LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
     if ((style & WS_CHILD) != 0) return false;
 
@@ -2702,11 +2693,12 @@ static bool IsPreviewableWindow(HWND hwnd) {
     const LONG_PTR extendedStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
     const bool isAppWindow = (extendedStyle & WS_EX_APPWINDOW) != 0;
     if ((extendedStyle & WS_EX_TOOLWINDOW) != 0 && !isAppWindow) return false;
-    if (GetWindow(hwnd, GW_OWNER) != nullptr && !isAppWindow) return false;
+    if(HWND owner=GetWindow(hwnd,GW_OWNER);owner && !isAppWindow && IsWindowVisible(owner) &&
+       (extendedStyle & WS_EX_DLGMODALFRAME)) return false;
 
     RECT windowRect{};
     if (!GetWindowRect(hwnd, &windowRect)) return false;
-    if (windowRect.right - windowRect.left < 120 || windowRect.bottom - windowRect.top < 80) return false;
+    if (!IsIconic(hwnd) && (windowRect.right-windowRect.left<120 || windowRect.bottom-windowRect.top<80)) return false;
 
     const std::wstring title = GetWindowCaption(hwnd);
     if (title.empty() || title == L"(Без названия)") return false;
@@ -6193,6 +6185,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
                                   std::sqrt(bounceSpring.first) * (item.running ? .85f : 1.60f);
             if (item.fixedPosition) SendWindowsStartKey();
             else if (!item.closingWindows.empty()) item.reopenAfterClose = true;
+            else if(item.windows.size()>1 && CollectPreviewableWindows(item).size()>1) {
+                g_hoveredPreviewItemId=item.id;
+                g_hoverStartedAt=GetTickCount64()-400;
+                ShowWindowPreviewForItem(item);
+                EnsureWindowPreviewTimer(hwnd);
+            }
             else if (!item.activationPending && !ActivateDockItemWindow(item) &&
                      item.pinned && item.windows.empty()) LaunchDockItem(hwnd, item);
             StartAnimation(hwnd);

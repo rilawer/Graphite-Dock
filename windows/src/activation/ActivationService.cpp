@@ -82,7 +82,7 @@ Result activate(const Request& request) {
     const std::filesystem::path target(request.executable);
     const auto filename = target.filename().wstring();
     const bool telegram = _wcsicmp(filename.c_str(), L"Telegram.exe") == 0;
-    if (target.is_absolute() && (telegram || request.previous)) {
+    if (!request.newWindow && target.is_absolute() && (telegram || request.previous)) {
         Search search{request, {}, telegram};
         if (request.previous && stillOwned(request.previous, request.previousPid) &&
             sameImage(request.previousPid, request.executable)) {
@@ -127,6 +127,16 @@ Result activate(const Request& request) {
     info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
     info.lpVerb = L"open";
     info.lpFile = request.launchPath.c_str();
+    if(request.newWindow && target.is_absolute()) {
+        if(!_wcsicmp(filename.c_str(),L"firefox.exe")) {
+            info.lpFile=request.executable.c_str();info.lpParameters=L"-new-window about:blank";
+        } else if(!_wcsicmp(filename.c_str(),L"chrome.exe") || !_wcsicmp(filename.c_str(),L"msedge.exe") ||
+                  !_wcsicmp(filename.c_str(),L"brave.exe")) {
+            info.lpFile=request.executable.c_str();info.lpParameters=L"--new-window";
+        } else if(!_wcsicmp(filename.c_str(),L"explorer.exe")) {
+            info.lpFile=request.executable.c_str();info.lpParameters=L"/n";
+        }
+    }
     info.nShow = SW_SHOWNORMAL;
     return ShellExecuteExW(&info) ? Result::Launched : Result::Failed;
 }

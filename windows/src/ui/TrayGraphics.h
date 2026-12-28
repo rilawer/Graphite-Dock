@@ -79,12 +79,17 @@ struct Painter {
         float rad=9*scale;
         target->FillRoundedRectangle({box(r,2*scale),rad,rad},color(0xffffff,amount*(down?.20f:.105f)));
     }
-    void text(RECT r,const std::wstring& str,int size=13,bool strong=false,UINT32 ink=0xf5f5f7) {
-        auto& f=fonts[size*2+strong];
+    void text(RECT r,const std::wstring& str,int size=13,bool strong=false,UINT32 ink=0xf5f5f7,bool left=false,bool symbolFont=false) {
+        auto& f=fonts[size*8+strong+2*left+4*symbolFont];
         if(!f) {
-            if(FAILED(write->CreateTextFormat(L"Segoe UI",nullptr,strong?DWRITE_FONT_WEIGHT_SEMI_BOLD:DWRITE_FONT_WEIGHT_NORMAL,
+            if(FAILED(write->CreateTextFormat(symbolFont?L"Segoe Fluent Icons":L"Segoe UI",nullptr,strong?DWRITE_FONT_WEIGHT_SEMI_BOLD:DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,size*scale,L"ru-RU",&f))) return;
-            f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            f->SetTextAlignment(left?DWRITE_TEXT_ALIGNMENT_LEADING:DWRITE_TEXT_ALIGNMENT_CENTER);
+            if(left) {
+                Ptr<IDWriteInlineObject> ellipsis;
+                DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};
+                if(SUCCEEDED(write->CreateEllipsisTrimmingSign(f.Get(),&ellipsis))) f->SetTrimming(&trim,ellipsis.Get());
+            }
             f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             f->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         }

@@ -10,6 +10,7 @@ struct Request {
     std::wstring executable;
     HWND previous;
     DWORD previousPid;
+    bool newWindow{};
 };
 enum class Result : LPARAM { Restored, Launched, Failed, Unresponsive };
 constexpr UINT completed = WM_APP + 0x47;
