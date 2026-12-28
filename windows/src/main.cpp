@@ -197,6 +197,7 @@ static ULONGLONG g_lastDockPointerAt{};
 static bool g_dockVisibilityAnimating{};
 
 static RECT g_previewAnchor{};
+static bool g_pickerPinned{};
 
 struct WindowPreviewCard {
     HWND sourceWindow{};
@@ -1669,6 +1670,7 @@ static void HideWindowPreview() noexcept {
     } else {
         g_previewHwnd = nullptr;
     }
+    g_pickerPinned=false;
     g_previewItemId = 0;
     g_previewCloseStartedAt = 0;
 }
@@ -2117,7 +2119,11 @@ static bool InPreviewCorridor(POINT cursor,const RECT& cards) {
         return popup::bridge({a.left,a.top,a.right,a.bottom},
             {cards.left,cards.top,cards.right,cards.bottom},cursor.x,cursor.y,ScalePx(5.f));
     };
-    return inside(anchor) || inside(g_previewAnchor);
+    // Zooming can make the anchor overlap the popup, leaving no geometric gap.
+    auto region=[](const RECT& r){return popup::Rect{r.left,r.top,r.right,r.bottom};};
+    return inside(anchor) || inside(g_previewAnchor) ||
+           popup::travel(region(anchor),region(cards),cursor.x,cursor.y,ScalePx(14.f),
+                         g_behavior.edge==DockEdge::Left || g_behavior.edge==DockEdge::Right);
 }
 
 static void UpdateWindowPreviewTracking(HWND dockWindow) {
@@ -2147,6 +2153,19 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
     // The preview popup overlaps the dock's expanded transparent drawing
     // bounds. Treat it as its own hover surface before hit-testing the dock
     // underneath, otherwise a card can accidentally change the hover target.
+    if(g_previewHwnd && !GetCapture()) {
+        const bool outside=!overPreview && ((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000);
+        const bool stale=std::none_of(g_previewCards.begin(),g_previewCards.end(),
+            [](const auto& c){return IsWindowVisible(c.sourceWindow)!=FALSE;});
+        if(outside || stale || (GetAsyncKeyState(VK_ESCAPE)&0x8000)) {
+            HideWindowPreview();
+            g_hoveredPreviewItemId=0;
+            KillTimer(dockWindow,kWindowPreviewTimerId);
+            g_windowPreviewTimerActive=false;
+            return;
+        }
+        if(g_pickerPinned) return;
+    }
     if (overPreview || (g_previewHwnd && (GetCapture()==g_previewHwnd ||
                        (!IsRectEmpty(&previewRect) && InPreviewCorridor(cursor,previewRect))))) {
         // A brief trip over another icon must not mature into a switch in the gap.
@@ -4732,6 +4751,12 @@ static void UpdateDockBehavior(HWND hwnd) {
         return;
     }
 
+    // Preview tracking alone decides when to dismiss the picker.
+    if(g_previewHwnd && IsWindowVisible(g_previewHwnd)) {
+        g_lastDockPointerAt=now;g_overlapHideCandidateAt=0;
+        SetDockVisibilityTarget(false,hwnd);
+        return;
+    }
     // Refresh hover from the physical cursor every behavior tick. WM_MOUSELEAVE
     // only tracks the full transparent HWND bounds, which are larger than the
     // visible dock surface because of animation headroom.
@@ -6275,6 +6300,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
                 g_hoveredPreviewItemId=item.id;
                 g_hoverStartedAt=GetTickCount64()-400;
                 ShowWindowPreviewForItem(item);
+                g_pickerPinned=g_previewHwnd!=nullptr;
                 EnsureWindowPreviewTimer(hwnd);
             }
             else if (!item.activationPending && !ActivateDockItemWindow(item) &&
@@ -6358,7 +6384,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         UpdateRefreshRate();
         [[fallthrough]];
     case WM_SETTINGCHANGE:
-        HideWindowPreview();
+        if(message==WM_DISPLAYCHANGE || wParam==SPI_SETWORKAREA) HideWindowPreview();
         LayoutWindow();
         DrawDock();
         return 0;

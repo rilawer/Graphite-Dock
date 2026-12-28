@@ -28,10 +28,20 @@ int main() {
         assert(SubtractRect(&work,&s,&b));
         auto result=taskbar::reclaim(s,work,b);
         assert(EqualRect(&s,&result));
+        RECT shifted{0,1100,1920,1148};
+        auto recovered=taskbar::resolveInset(s,work,shifted,{});
+        assert(EqualRect(&s,&recovered));
+        auto reported=taskbar::resolveInset(s,work,{},b);
+        assert(EqualRect(&s,&reported));
     }
     RECT other{0,128,1920,1020};
     auto unchanged=taskbar::reclaim(s,other,{0,0,1920,48});
     assert(EqualRect(&unchanged,&other));
+    auto protectedArea=taskbar::resolveInset(s,other,{0,1080,1920,1128},{});
+    assert(EqualRect(&other,&protectedArea));
+    RECT top{0,48,1920,1080};
+    auto moved=taskbar::resolveInset(s,top,{0,1032,1920,1080},{});
+    assert(EqualRect(&moved,&s));
     assert(taskbar::reserved(s,s,0,96,63).bottom==984);
     assert(taskbar::reserved(s,s,0,0,63).bottom==1080);
     auto left=taskbar::reserved(s,s,2,80,63);

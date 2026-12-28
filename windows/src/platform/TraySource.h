@@ -6,7 +6,9 @@
 #include <string>
 
 namespace tray {
+struct Endpoint;
 struct Item {
+    std::shared_ptr<Endpoint> endpoint;
     std::wstring name,image;
     std::shared_ptr<HICON__> icon;
     HWND owner{};

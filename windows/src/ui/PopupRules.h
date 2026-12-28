@@ -40,6 +40,14 @@ constexpr bool bridge(Rect icon,Rect cards,int x,int y,int pad) noexcept {
                span(x,std::min(icon.right,cards.right),std::max(icon.left,cards.left));
     return false;
 }
+constexpr bool travel(Rect icon,Rect cards,int x,int y,int pad,bool vertical) {
+    if(vertical) return travel({icon.top,icon.left,icon.bottom,icon.right},
+        {cards.top,cards.left,cards.bottom,cards.right},y,x,pad,false);
+    if(x<std::min(icon.left,cards.left)-pad || x>std::max(icon.right,cards.right)+pad) return false;
+    const int mid=(icon.top+icon.bottom)/2;
+    return cards.top+cards.bottom<2*mid ? y>=cards.top-pad && y<=mid :
+                                          y<=cards.bottom+pad && y>=mid;
+}
 constexpr unsigned switchDelay=360, leaveDelay=460;
 
 template<class Entries>

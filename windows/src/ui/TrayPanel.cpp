@@ -390,7 +390,7 @@ struct Panel {
         if(key<=sound) {systemClick(key,right);return;}
         if(key==expand) {
             animate(!open);
-            if(open) SetTimer(window,leaveTimer,50,nullptr);
+            if(open) {refreshAt=0;SetTimer(window,leaveTimer,50,nullptr);}
         }
         else if(key==prev || key==next) page=(page+pages(hidden())+(key==prev?-1:1))%pages(hidden());
         else if(key>=0 && key<size() && items[key].self) {
@@ -432,7 +432,7 @@ struct Panel {
         lastKey=id;lastClick=now;lastSucceeded=false;
         // A known frame can open immediately. For accessibility-only icons wait
         // for the system's double-click interval so Invoke is never sent twice.
-        if(!items[key].self && !items[key].pid && SetTimer(window,clickTimer,GetDoubleClickTime(),nullptr)) {
+        if(!items[key].self && (!items[key].pid || items[key].endpoint) && SetTimer(window,clickTimer,GetDoubleClickTime(),nullptr)) {
             pending=key;return;
         }
         click(key,false);
@@ -520,6 +520,8 @@ struct Panel {
                         return oldItem.pid==item.pid && oldItem.id==item.id && oldItem.owner==item.owner &&
                             oldItem.guid==item.guid && oldItem.self==item.self && oldItem.image==item.image;
                     });
+                    if(!item.endpoint && it!=oldItems.end() && it->name==item.name)
+                        item.endpoint=it->endpoint;
                     if(it!=oldItems.end() && item.fingerprint && item.fingerprint==it->fingerprint)
                         item.icon=it->icon;
                     if(!changed) {
@@ -538,7 +540,7 @@ struct Panel {
             scan=std::make_shared<Job>();
             scan->deep=refreshAt==0 || std::any_of(items.begin(),items.end(),[](const Item& i){return i.supplemental;});
             submit(scan);
-            refreshAt=now+6000;
+            refreshAt=now+(open?1500:4500);
         }
         layout();
     }

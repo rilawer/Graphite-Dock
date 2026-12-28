@@ -25,6 +25,11 @@ int main() {
     static_assert(!bridge(app,{-120,-200,340,50},380,56,4));
     static_assert(!bridge({},app,20,20,4));
     static_assert(leaveDelay>switchDelay && switchDelay>320);
+    static_assert(travel(app,{-120,-200,340,72},310,82,14,false));
+    static_assert(travel(app,{-120,110,340,400},-100,97,14,false));
+    static_assert(travel(app,{-190,10,52,220},55,203,14,true));
+    static_assert(travel(app,{91,10,264,220},90,21,14,true));
+    static_assert(!travel(app,{91,10,264,220},28,21,14,true));
     int tests=0;
     for(Rect work:{screen,Rect{-1920,-123,-80,930},Rect{500,-1100,1200,-40},Rect{0,0,400,240}}) {
         for(auto side:{Side::Above,Side::Below,Side::Right,Side::Left})

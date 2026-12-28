@@ -1,6 +1,6 @@
 # Graphite Dock for Windows 11
 
-**0.31.5 · Windows 11 x64 · C++20**
+**0.31.6 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
@@ -29,7 +29,7 @@ With the build tools below and Inno Setup 6.3 or later in the 6.x series includi
 
 ## Features
 
-- Hover for previews of open and minimized windows. Click a group to choose a window. The preview stays open across the gap between the icon and the cards. Some apps restrict live thumbnails.
+- Hover for previews of open and minimized windows. Click a group to choose a window. Clicking a group keeps the picker open until selection, Escape or an outside click. Hover previews include a travel area between the icon and the cards. Some apps restrict live thumbnails.
 - Use **Открыть в новом окне** in an app menu to request another window. Single-instance applications can reuse the existing window.
 - Pin and rearrange apps and restore supported tray apps.
 - Position the dock on any screen edge and adjust hiding, spacing and animations.

@@ -11,6 +11,14 @@
 #include <cwchar>
 
 namespace tray {
+// Retain the Explorer button found before the taskbar was hidden. Worker
+// callbacks may run in different apartments, so marshal via the COM GIT.
+struct Endpoint {
+    Microsoft::WRL::ComPtr<IGlobalInterfaceTable> table;
+    DWORD cookie{},shell{};
+    std::wstring name;
+    ~Endpoint(){if(table && cookie) table->RevokeInterfaceFromGlobal(cookie);}
+};
 namespace {
 using Microsoft::WRL::ComPtr;
 DWORD process(HWND window) {
@@ -184,6 +192,30 @@ unsigned long long fingerprint(HICON icon) {
     }
     return result;
 }
+std::shared_ptr<Endpoint> retain(const Button& button) {
+    auto link=std::make_shared<Endpoint>();
+    link->shell=process(GetShellWindow());
+    link->name=button.name;
+    if(!link->shell || FAILED(CoCreateInstance(CLSID_StdGlobalInterfaceTable,nullptr,CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(link->table.GetAddressOf()))) ||
+        FAILED(link->table->RegisterInterfaceInGlobal(button.element.Get(),__uuidof(IUIAutomationElement),
+            &link->cookie))) return {};
+    return link;
+}
+ComPtr<IUIAutomationElement> resolve(const Item& item) {
+    auto& link=item.endpoint;
+    if(!link || process(GetShellWindow())!=link->shell) return {};
+    ComPtr<IUIAutomationElement> button;
+    if(FAILED(link->table->GetInterfaceFromGlobal(link->cookie,IID_PPV_ARGS(button.GetAddressOf()))) || !button) return {};
+    int owner{};
+    BSTR name{};
+    if(FAILED(button->get_CurrentProcessId(&owner)) || DWORD(owner)!=link->shell ||
+       FAILED(button->get_CurrentName(&name)) || !name) return {};
+    const auto current=clean(name);
+    SysFreeString(name);
+    if(current!=link->name) return {};
+    return button;
+}
 void supplement(Job& job,lookup::Processes& running) {
     // The accessible tree sometimes exposes a live icon missing from the
     // notification snapshot. Keep its exact button name for the action.
@@ -197,8 +229,15 @@ void supplement(Job& job,lookup::Processes& running) {
             return !_wcsicmp(i.name.c_str(),button.name.c_str()) ||
                    (brand!=Product::Unknown && (product(i.name)==brand || product(i.image,true)==brand));
         };
-        if(std::any_of(job.items.begin(),job.items.end(),exists)) continue;
+        auto match=std::find_if(job.items.begin(),job.items.end(),exists);
+        if(match!=job.items.end()) {
+            if(std::count_if(job.items.begin(),job.items.end(),exists)==1 &&
+               (brand==Product::Unknown || uniqueProduct(list,brand)>=0))
+                match->endpoint=retain(button);
+            continue;
+        }
         Item item{};
+        item.endpoint=retain(button);
         item.name=button.name;
         item.supplemental=true;
         // Only link a unique accessible product to a unique matching running
@@ -222,16 +261,8 @@ void supplement(Job& job,lookup::Processes& running) {
         job.items.push_back(std::move(item));
     }
 }
-bool activate(Job& job) {
-    if(job.target.owner && process(job.target.owner)!=job.target.pid) return false;
-    if(!job.context && !job.twice && frames::restore(job)) return true;
-    if(job.ambiguous || job.cancelled) return job.twice && !job.context && frames::restore(job);
-    auto list=buttons();
-    int index=uniqueIndex(list,job.target.name);
-    if(index<0 && job.allowAlias) index=uniqueProduct(list,product(job.target.name));
-    if(job.cancelled) return false;
-    if(index>=0) {
-        auto& button=list[index].element;
+bool invokeButton(Job& job,ComPtr<IUIAutomationElement> button) {
+        if(!button || job.cancelled) return false;
         if(job.context) {
             ComPtr<IUIAutomationElement3> element;
             job.method="context";
@@ -249,8 +280,22 @@ bool activate(Job& job) {
         if(SUCCEEDED(button->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(invoke.GetAddressOf())))
             && invoke && !job.cancelled && invoke->Invoke()==S_OK) return true;
         if(!job.twice && legacy()) return true;
+        return false;
+}
+bool activate(Job& job) {
+    if(job.target.owner && process(job.target.owner)!=job.target.pid) return false;
+    if(!job.ambiguous && !job.cancelled) {
+        auto cached=resolve(job.target);
+        if(cached && invokeButton(job,cached)) return true;
+        if(!job.context && !job.twice && frames::restore(job)) return true;
+        if(job.cancelled) return false;
+        auto list=buttons();
+        int index=uniqueIndex(list,job.target.name);
+        if(index<0 && job.allowAlias) index=uniqueProduct(list,product(job.target.name));
+        if(index>=0 && invokeButton(job,list[index].element)) return true;
+        if(!job.twice) return false;
     }
-    return job.twice && !job.context && frames::restore(job);
+    return !job.context && frames::restore(job);
 }
 void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
     std::unique_ptr<std::shared_ptr<Job>> holder(static_cast<std::shared_ptr<Job>*>(context));
