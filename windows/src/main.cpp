@@ -2704,9 +2704,7 @@ static bool IsPreviewableWindow(HWND hwnd) {
     if(HWND owner=GetWindow(hwnd,GW_OWNER);owner && !isAppWindow && IsWindowVisible(owner) &&
        (extendedStyle & WS_EX_DLGMODALFRAME)) return false;
 
-    RECT windowRect{};
-    if (!GetWindowRect(hwnd, &windowRect)) return false;
-    if (!IsIconic(hwnd) && (windowRect.right-windowRect.left<120 || windowRect.bottom-windowRect.top<80)) return false;
+    if (!activation::hasPreviewFrame(hwnd)) return false;
 
     const std::wstring title = GetWindowCaption(hwnd);
     if (title.empty() || title == L"(Без названия)") return false;

@@ -1,8 +1,11 @@
 #include <windows.h>
 #include <iostream>
+#include <objbase.h>
 bool ExerciseHiddenPopup();
 
 int main() {
+    if (FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) return 4;
+    struct Cleanup { ~Cleanup(){ CoUninitialize(); } } cleanup;
     for(int i=0;i<4;++i) if(!ExerciseHiddenPopup()) return 1;
     GdiFlush();
     auto process=GetCurrentProcess();

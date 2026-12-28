@@ -218,7 +218,7 @@ struct Panel {
         }
         RECT old{};
         GetWindowRect(window,&old);
-        if(!EqualRect(&rect,&old) || !IsWindowVisible(window)) {
+        if(!EqualRect(&rect,&old) || (!concealed && !IsWindowVisible(window))) {
             UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
 #ifndef GRAPHITE_TRAY_TEST
             if(!concealed) flags|=SWP_SHOWWINDOW;

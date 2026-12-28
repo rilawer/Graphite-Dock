@@ -1,12 +1,12 @@
 # Graphite Dock for Windows 11
 
-**0.31.3 · Windows 11 x64 · C++20**
+**0.31.4 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
 ## Taskbar replacement (experimental)
 
-In the Russian settings, choose **Общие → Заменить панель задач Windows → Применить**. The option is off by default. Only the primary taskbar is affected. Explorer continues to run, and maximized apps may retain the reserved strip at the bottom of the display.
+In the Russian settings, choose **Общие → Заменить панель задач Windows → Применить**. The option is off by default. Only the primary taskbar is affected. Explorer continues to run. Graphite temporarily reclaims the inset matching the hidden primary taskbar. By default in replacement mode the dock and tray hide independently when covered. Move the pointer to the dock edge or the bottom-right corner to reveal them. Choose **Поведение → Отображение** to keep them on top or reserve space instead.
 
 - Graphite Tray appears at the bottom right and refreshes in the background. Hover for names, click to invoke, right-click for the context menu and use the chevron for more icons.
 - The chevron stays visible even when Explorer returns no icons. Graphite checks before hiding Windows and tries an optional undocumented Explorer interface, live shell checks against notification settings and UI Automation. Windows builds and individual apps may expose only some icons or actions. Right-click the chevron for manual access to Windows. Failed actions keep Graphite visible. Drag onto the chevron to toggle visibility or onto another icon to reorder. Volume, network, input language, microphone activity, date and time appear alongside the icons.
@@ -28,7 +28,9 @@ With the build tools below and Inno Setup 6.3 or later in the 6.x series includi
 
 ## Features
 
-- Pin and rearrange apps, switch between open windows and restore supported tray apps.
+- Hover for previews of open and minimized windows. Click a group to choose a window. Some apps restrict live thumbnails.
+- Use **Открыть в новом окне** in an app menu to request another window. Single-instance applications can reuse the existing window.
+- Pin and rearrange apps and restore supported tray apps.
 - Position the dock on any screen edge and adjust hiding, spacing and animations.
 - Choose a dock theme, icon style and interface accent.
 - Right-click an assigned player to view artwork and control its Windows media session.
@@ -45,7 +47,7 @@ Keep the resource folders beside the executable. Settings and pinned apps live i
 
 ## Testing
 
-The Windows workflow builds the app and runs 16 tests. TrayPanelTest renders synthetic icons at 96, 120, 144 and 192 DPI. The separate Tray-Render-Tests artifact contains premultiplied BGRA frames with pixel dimensions in each filename. Validate live thumbnails, media controls and display scaling on an interactive Windows desktop. To run the portable logic tests on other platforms with a C++20 compiler, use
+The Windows workflow builds the app and runs 17 tests. TrayPanelTest renders synthetic icons at 96, 120, 144 and 192 DPI. The separate Tray-Render-Tests artifact contains premultiplied BGRA frames with pixel dimensions in each filename. Validate live thumbnails, media controls and display scaling on an interactive Windows desktop. To run the portable logic tests on other platforms with a C++20 compiler, use
 
 ```sh
 cmake -S windows -B build-tests -DCMAKE_BUILD_TYPE=Release

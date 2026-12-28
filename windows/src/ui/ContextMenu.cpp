@@ -315,12 +315,14 @@ void ShowDockLabel(HWND owner,PopupAnchor anchor,std::uint64_t id,const std::wst
 }
 
 #ifdef GRAPHITE_POPUP_TEST
+#include <fstream>
 // Use the production procedure and renderer without activating a desktop window.
 bool ExerciseHiddenPopup() {
     State s;
     s.offscreen=true;
-    s.root={{0,L"Settings",true,false,L"\uE713",{{42,L"Appearance"}}},
-            {0,L"",false,true},{43,L"Exit"}};
+    s.root={{0,L"Настройки",true,false,L"\uE713",{{42,L"Оформление"}}},
+            {44,L"Открыть в новом окне",true,false,L"\uE8A7"},
+            {0,L"",false,true},{43,L"Закрыть",true,false,L"\uE711",{},true}};
     s.title=L"Graphite Dock";
     s.icon=CopyIcon(LoadIconW(nullptr,IDI_APPLICATION));
     s.anchor={{100,400,160,460},popup::Side::Above};
@@ -333,6 +335,17 @@ bool ExerciseHiddenPopup() {
     };
     auto key=[&](WPARAM k){SendMessageW(hwnd,WM_KEYDOWN,k,0);};
     render();
+    static bool exported{};
+    if(!exported) {
+        GdiFlush();
+        if(!s.buffer.pixels) { DestroyWindow(hwnd);return false; }
+        const int w=s.buffer.width,h=s.buffer.height;
+        std::ofstream frame("tray-menu-"+std::to_string(w)+"x"+std::to_string(h)+".bgra",std::ios::binary);
+        frame.write(static_cast<const char*>(s.buffer.pixels),w*h*4);
+        exported=frame.good();
+        const auto* alpha=static_cast<const unsigned char*>(s.buffer.pixels)+3;
+        ok=ok && exported && alpha[0]<32 && alpha[4*((h/2)*w+w/2)]>120;
+    }
     key(VK_DOWN);key(VK_RIGHT);render();
     ok=ok && s.parentIndex==0 && s.hot==2 && s.buffer.bitmap;
     key(VK_ESCAPE);

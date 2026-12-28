@@ -7,13 +7,13 @@ namespace taskbar {
 // Only reclaim an inset whose boundary actually coincides with Explorer.
 // Leave the other edges (e.g. third party appbars) alone.
 inline RECT reclaim(RECT screen,RECT work,RECT bar) {
-    auto near=[](LONG a,LONG b){return std::abs(a-b)<=2;};
+    auto sameBoundary=[](LONG a,LONG b){return std::abs(a-b)<=2;};
     if(bar.right-bar.left>=(screen.right-screen.left)*3/4) {
-        if(near(bar.top,screen.top) && near(bar.bottom,work.top)) work.top=screen.top;
-        else if(near(bar.bottom,screen.bottom) && near(bar.top,work.bottom)) work.bottom=screen.bottom;
+        if(sameBoundary(bar.top,screen.top) && sameBoundary(bar.bottom,work.top)) work.top=screen.top;
+        else if(sameBoundary(bar.bottom,screen.bottom) && sameBoundary(bar.top,work.bottom)) work.bottom=screen.bottom;
     } else if(bar.bottom-bar.top>=(screen.bottom-screen.top)*3/4) {
-        if(near(bar.left,screen.left) && near(bar.right,work.left)) work.left=screen.left;
-        else if(near(bar.right,screen.right) && near(bar.left,work.right)) work.right=screen.right;
+        if(sameBoundary(bar.left,screen.left) && sameBoundary(bar.right,work.left)) work.left=screen.left;
+        else if(sameBoundary(bar.right,screen.right) && sameBoundary(bar.left,work.right)) work.right=screen.right;
     }
     return work;
 }
@@ -40,9 +40,8 @@ struct WorkArea {
         return true;
     }
     static bool publish(RECT r) {
-        if(!SystemParametersInfoW(SPI_SETWORKAREA,0,&r,0)) return false;
-        SendNotifyMessageW(HWND_BROADCAST,WM_SETTINGCHANGE,SPI_SETWORKAREA,0);
-        return true;
+        // Notify maximized windows without writing the user's profile.
+        return SystemParametersInfoW(SPI_SETWORKAREA,0,&r,SPIF_SENDCHANGE)!=FALSE;
     }
     void capture(HWND shell) {
         RECT bar{};

@@ -31,9 +31,9 @@ int test(HWND frame) {
     if (!dispatchClose(frame) || commands != 1 || !activation::hasDockWindow(frame)) return 4;
     cancelClose = false;
     ShowWindow(frame, SW_SHOWMINNOACTIVE);
-    if (!activation::hasDockWindow(frame)) return 5;
+    if (!IsIconic(frame) || !activation::hasPreviewFrame(frame)) return 5;
     if (!dispatchClose(frame) || commands != 2 || activation::hasDockWindow(frame)) return 6;
-    if (activation::requestClose(frame)) return 7;
+    if (activation::hasPreviewFrame(frame) || activation::requestClose(frame)) return 7;
     // The fallback path is empty so success requires restoring this exact HWND.
     if (!activation::enqueue({42, L"", image, frame, GetCurrentProcessId()})) return 8;
     const auto end = GetTickCount64() + 4000;
