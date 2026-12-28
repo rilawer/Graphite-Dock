@@ -55,6 +55,7 @@ struct Panel {
     ULONGLONG refreshAt{},deadline{};
     int hot=none,down=none,page{},dpi=96;
     bool open{},tip{},initial{};
+    DWORD contextPid{};
     ULONGLONG fade{},hoverStart{};
     int previousHot=none;
     float progress{},startProgress{},highlight=1;
@@ -159,11 +160,11 @@ struct Panel {
             if((pin==0 || pin==1) && rank>=0) order[id]={pin,rank};
     }
     void injectSelf() {
-        if(!dockIcon) return;
         std::erase_if(items,[](const Item& i){
             return i.self || i.pid==GetCurrentProcessId() ||
                    (!i.pid && !_wcsicmp(i.name.c_str(),L"Graphite Dock"));
         });
+        if(!dockIcon) return;
         Item own{};
         own.name=L"Graphite Dock";own.icon=dockIcon;own.self=true;own.promoted=true;
         own.pid=GetCurrentProcessId();
@@ -459,7 +460,11 @@ struct Panel {
                 }
             }
         }
-        if(ok) {keepUntil=GetTickCount64()+750;return;}
+        if(ok) {
+            contextPid=completed->context?completed->target.pid:0;
+            keepUntil=GetTickCount64()+750;
+            return;
+        }
 #ifndef GRAPHITE_TRAY_TEST
         RECT rect{};
         POINT pos{};
@@ -501,7 +506,7 @@ struct Panel {
 #endif
         if(status!=old) InvalidateRect(window,nullptr,FALSE);
         // Keep the target under the pointer stable until the gesture ends.
-        if(scan && scan->ready && down==none && hot==none && pending<0 && !action && !menuActive) {
+        if(scan && scan->ready && down==none && hot==none && pending<0 && !action && !menuActive && !dragging) {
             diagnose(*scan,initial);
             initial=false;
             if(scan->success) {
@@ -531,14 +536,14 @@ struct Panel {
         }
         if(!scan && now>=refreshAt) {
             scan=std::make_shared<Job>();
-            scan->deep=std::any_of(items.begin(),items.end(),[](const Item& i){return !i.self && (!i.pid || !i.owner);});
+            scan->deep=refreshAt==0 || std::any_of(items.begin(),items.end(),[](const Item& i){return i.supplemental;});
             submit(scan);
             refreshAt=now+6000;
         }
         layout();
     }
     void release() {
-        cancelClick();lastClick=lastKey=0;retryDouble=lastSucceeded=false;
+        contextPid=0;cancelClick();lastClick=lastKey=0;retryDouble=lastSucceeded=false;
         blurBar.destroy();blurGrid.destroy();
         clearHover();
         if(scan) scan->cancelled=true;
@@ -696,7 +701,10 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
 #ifdef GRAPHITE_TRAY_TEST
 bool checkFrames() {
     auto& p=panel;
-    p.status={L"17:41",L"27.12.2026",L"RU",true,true,false,65};
+    p.status={L"17:41",L"28.12.2026",L"RU",true,true,false,65};
+    if(!dockIcon) return false;
+    p.injectSelf();p.injectSelf();p.arrange();
+    if(std::count_if(p.items.begin(),p.items.end(),[](const Item& item){return item.self;})!=1) return false;
     p.animate(true);
     for(int dpi:{96,120,144,192}) {
         p.testDpi=dpi;
@@ -722,6 +730,22 @@ bool checkFrames() {
         out.write(reinterpret_cast<char*>(pixels),w*h*4);
         if(!out) return false;
     }
+    for(auto preset:{Options{16,8,44,0,0,0,false,true,false},Options{32,20,68,100,22,400,false,true,true}}) {
+        options=preset;
+        p.painter.images.clear();
+        for(int dpi:{96,120,144,192}) {
+            p.testDpi=dpi;p.layout();
+            if(!p.paint() || p.bar.bottom-p.bar.top!=p.px(options.height)) return false;
+            for(const auto& c:p.cells) {
+                auto bounds=c.rect.top<p.bar.top?p.grid:p.bar;
+                RECT clipped{};
+                if(!IntersectRect(&clipped,&bounds,&c.rect) || !EqualRect(&clipped,&c.rect)) return false;
+                POINT center{(c.rect.left+c.rect.right)/2,(c.rect.top+c.rect.bottom)/2};
+                if(p.hit(center)!=c.key) return false;
+            }
+        }
+    }
+    options={};
     p.testDpi=0;p.animate(false);p.layout();
     return true;
 }
@@ -751,7 +775,11 @@ bool corner(POINT p) {
 }
 void setIcon(HICON source) {
     dockIcon.reset();
-    if(source) dockIcon.reset(CopyIcon(source),DestroyIcon);
+    if(source) {
+        auto large=static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(101),
+                                                 IMAGE_ICON,64,64,LR_DEFAULTCOLOR));
+        dockIcon.reset(large?large:CopyIcon(source),DestroyIcon);
+    }
     if(panel.window) {
         panel.cancelClick();panel.painter.images.clear();
         panel.injectSelf();panel.arrange();panel.resetLayout();
@@ -772,10 +800,17 @@ void configure(Options value) {
 void tick(bool full,bool menu) {
     auto& p=panel;
     if(!p.window) return;
-    if(full) {if(!p.concealed) p.conceal(true,true);return;}
+    if(full) {if(!p.concealed || p.transition) p.conceal(true,true);return;}
     POINT cursor{};GetCursorPos(&cursor);
     POINT local=cursor;ScreenToClient(p.window,&local);
     auto now=GetTickCount64();
+    if(options.automatic && p.contextPid) {
+        GUITHREADINFO info{sizeof(info)};
+        DWORD pid{};
+        if(GetGUIThreadInfo(0,&info) && info.hwndMenuOwner &&
+           GetWindowThreadProcessId(info.hwndMenuOwner,&pid) && p.contextPid==pid) p.keepUntil=now+650;
+        else if(now>=p.keepUntil) p.contextPid=0;
+    }
     if(corner(cursor) || (!p.concealed && p.contains(local)) || p.down!=none || p.action || p.open || p.pending>=0 || menu || menuActive)
         p.keepUntil=now+650;
     p.conceal(options.automatic && now>=p.keepUntil);

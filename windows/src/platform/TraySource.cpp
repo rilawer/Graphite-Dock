@@ -184,7 +184,7 @@ unsigned long long fingerprint(HICON icon) {
     }
     return result;
 }
-void supplement(Job& job) {
+void supplement(Job& job,lookup::Processes& running) {
     // The accessible tree sometimes exposes a live icon missing from the
     // notification snapshot. Keep its exact button name for the action.
     auto list=buttons();
@@ -200,6 +200,25 @@ void supplement(Job& job) {
         if(std::any_of(job.items.begin(),job.items.end(),exists)) continue;
         Item item{};
         item.name=button.name;
+        item.supplemental=true;
+        // Only link a unique accessible product to a unique matching running
+        // executable. Several instances remain accessibility-only.
+        if(brand!=Product::Unknown && uniqueProduct(list,brand)>=0) {
+            if(running.empty()) EnumWindows(lookup::collect,reinterpret_cast<LPARAM>(&running));
+            DWORD pid{};
+            for(const auto& [id,processInfo]:running) {
+                if(product(processInfo.image,true)!=brand) continue;
+                if(pid) {pid=0;break;}
+                pid=id;
+            }
+            if(pid) {
+                item.pid=pid;
+                item.image=running.at(pid).image;
+                SHFILEINFOW info{};
+                if(SHGetFileInfoW(item.image.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON))
+                    item.icon.reset(info.hIcon,DestroyIcon);
+            }
+        }
         job.items.push_back(std::move(item));
     }
 }
@@ -242,8 +261,11 @@ void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
             else {
                 job.items=snapshot(job.com);
                 job.original=job.items.size();
-                if(!job.cancelled && (job.original==0 || job.deep)) lookup::append(job);
-                if(!job.cancelled && (job.original==0 || job.deep)) supplement(job);
+                if(!job.cancelled && (job.original==0 || job.deep)) {
+                    lookup::Processes running;
+                    lookup::append(job,running);
+                    if(!job.cancelled) supplement(job,running);
+                }
                 std::stable_partition(job.items.begin(),job.items.end(),[](auto& item){return item.promoted;});
                 for(auto& item:job.items) {
                     if(job.cancelled) break;

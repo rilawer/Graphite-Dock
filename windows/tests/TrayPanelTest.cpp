@@ -24,7 +24,7 @@ void submit(const std::shared_ptr<Job>& job) {
             Item entry;
             entry.promoted=count>3 && i==0;
             entry.name=std::to_wstring(i);
-            entry.pid=accessibleOnly?0:100+i;
+            entry.pid=accessibleOnly?0:0xffff0000u+static_cast<DWORD>(i);
             entry.icon.reset(CopyIcon(LoadIconW(nullptr,i%3==0?IDI_APPLICATION:i%3==1?IDI_INFORMATION:IDI_WARNING)),DestroyIcon);
             job->items.push_back(std::move(entry));
         }
@@ -114,7 +114,9 @@ int main() {
     HWND owner=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
     assert(owner);
     for(count=0;count<=3;++count) exercise(owner);
+    tray::setIcon(LoadIconW(nullptr,IDI_APPLICATION));
     count=9;exercise(owner);
+    tray::setIcon(nullptr);
     count=29;exercise(owner);
     // Accessibility-only buttons take one default action for a double click.
     accessibleOnly=true;

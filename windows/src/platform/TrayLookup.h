@@ -60,11 +60,10 @@ inline BOOL CALLBACK collect(HWND hwnd,LPARAM param) {
 }
 // History alone never qualifies an icon. Require a live process AND a positive
 // shell lookup for the exact GUID or owner window / notification ID.
-inline void append(Job& job) {
+inline void append(Job& job,Processes& running) {
     Key root;
     job.registry=RegOpenKeyExW(HKEY_CURRENT_USER,L"Control Panel\\NotifyIconSettings",0,KEY_READ,&root.value);
     if(job.registry!=ERROR_SUCCESS) return;
-    Processes running;
     auto context=reinterpret_cast<LPARAM>(&running);
     EnumWindows(collect,context);
     HWND w=nullptr;
@@ -106,6 +105,7 @@ inline void append(Job& job) {
             Item item;
             item.name=clean(k.text(L"InitialTooltip"));
             if(item.name.empty()) item.name=path.substr(path.find_last_of(L"\\/")+1);
+            item.supplemental=true;
             item.image=app.image;item.guid=ref.guidItem;
             item.owner=ref.hWnd;
             item.id=ref.uID;

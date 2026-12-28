@@ -1,13 +1,14 @@
 # Graphite Dock for Windows 11
 
-**0.31.4 · Windows 11 x64 · C++20**
+**0.31.5 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
 ## Taskbar replacement (experimental)
 
-In the Russian settings, choose **Общие → Заменить панель задач Windows → Применить**. The option is off by default. Only the primary taskbar is affected. Explorer continues to run. Graphite temporarily reclaims the inset matching the hidden primary taskbar. By default in replacement mode the dock and tray hide independently when covered. Move the pointer to the dock edge or the bottom-right corner to reveal them. Choose **Поведение → Отображение** to keep them on top or reserve space instead.
+In the Russian settings, choose **Общие → Заменить панель задач Windows → Применить**. The option is off by default. Only the primary taskbar is affected. Explorer continues to run. Graphite temporarily reclaims the inset matching the hidden primary taskbar. By default the dock hides on overlap. The tray stays above ordinary windows and hides during detected fullscreen sessions. Choose **Трей** to change its size, spacing, appearance, motion, topmost state and auto-hide. Move to the bottom-right screen corner to reveal an auto-hidden tray. **Поведение → Отображение** controls the dock and optional space reservation.
 
+- Click the Graphite Dock icon to open settings or right-click it for the menu, including restart and exit. Drag it to the chevron to move it to the overflow grid.
 - Graphite Tray appears at the bottom right and refreshes in the background. Hover for names, click to invoke, right-click for the context menu and use the chevron for more icons.
 - The chevron stays visible even when Explorer returns no icons. Graphite checks before hiding Windows and tries an optional undocumented Explorer interface, live shell checks against notification settings and UI Automation. Windows builds and individual apps may expose only some icons or actions. Right-click the chevron for manual access to Windows. Failed actions keep Graphite visible. Drag onto the chevron to toggle visibility or onto another icon to reorder. Volume, network, input language, microphone activity, date and time appear alongside the icons.
 - Press **Ctrl+Alt+T** to toggle the native Windows taskbar and tray. Use the same shortcut again after using the tray. The dock context menu also offers this action.
@@ -28,7 +29,7 @@ With the build tools below and Inno Setup 6.3 or later in the 6.x series includi
 
 ## Features
 
-- Hover for previews of open and minimized windows. Click a group to choose a window. Some apps restrict live thumbnails.
+- Hover for previews of open and minimized windows. Click a group to choose a window. The preview stays open across the gap between the icon and the cards. Some apps restrict live thumbnails.
 - Use **Открыть в новом окне** in an app menu to request another window. Single-instance applications can reuse the existing window.
 - Pin and rearrange apps and restore supported tray apps.
 - Position the dock on any screen edge and adjust hiding, spacing and animations.

@@ -13,7 +13,7 @@ struct Item {
     DWORD pid{};
     UINT id{};
     GUID guid{};
-    bool promoted{},self{};
+    bool promoted{},self{},supplemental{};
     unsigned long long fingerprint{};
 };
 struct Job {
