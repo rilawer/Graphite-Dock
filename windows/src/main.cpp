@@ -3383,7 +3383,10 @@ static bool ApplyRunningState(std::vector<RunningWindowInfo> windows) {
     g_windowIdentityByHandle.reserve(windows.size());
     for (const auto& window : windows) {
         g_windowIdentityByHandle.emplace(window.handle, window);
-        if(taskbar::enabled()) tray::remember(window.handle,window.processId);
+        if(taskbar::enabled()) {
+            tray::remember(window.handle,window.processId);
+            if(window.rootProcessId!=window.processId) tray::remember(window.handle,window.rootProcessId);
+        }
     }
 
     HWND foreground = GetForegroundWindow();

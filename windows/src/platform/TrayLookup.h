@@ -88,6 +88,10 @@ inline void append(Job& job) {
         if(ref.guidItem==GUID_NULL) ref.uID=uid;
         for(auto& [pid,app]:running) {
             if(_wcsicmp(path.c_str(),app.image.c_str())) continue;
+            if(std::any_of(job.items.begin(),job.items.end(),[&](const Item& old){
+                return ref.guidItem!=GUID_NULL?old.guid==ref.guidItem:
+                       (old.pid==pid && old.id==ref.uID && old.guid==GUID_NULL);
+            })) break;
             ++job.matches;
             RECT bounds{};
             bool found=false;

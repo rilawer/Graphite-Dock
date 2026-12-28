@@ -27,7 +27,7 @@ struct Job {
     HWND remembered{};
     ULONGLONG started{};
     const char* method="unavailable";
-    bool ambiguous{};
+    bool ambiguous{},allowAlias{},deep{};
     std::vector<Item> items;
 };
 // A blocked shell extension must never stall painting or taskbar recovery.

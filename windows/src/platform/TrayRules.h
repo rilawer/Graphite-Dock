@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tray {
@@ -22,6 +23,39 @@ inline std::wstring clean(const std::wstring& value) {
         result+=c;
     }
     return result;
+}
+// Only match a whole product name, optionally followed by status text.
+// Never infer a process from a substring of a tooltip.
+enum class Product { Unknown,Telegram,Steam,Discord,Amnezia };
+inline Product product(std::wstring text,bool executable=false) {
+    if(executable) text.erase(0,text.find_last_of(L"\\/")+1);
+    for(auto& c:text) if(c>=L'A' && c<=L'Z') c+=L'a'-L'A';
+    if(executable && text.ends_with(L".exe")) text.resize(text.size()-4);
+    auto matches=[&](std::wstring_view label){
+        if(text==label) return true;
+        if(executable || !text.starts_with(label)) return false;
+        auto tail=std::wstring_view(text).substr(label.size());
+        return tail.starts_with(L" (") || tail.starts_with(L": ") || tail.starts_with(L" - ") ||
+               tail.starts_with(L" — ") || tail.starts_with(L", ");
+    };
+    if(matches(L"telegram") || matches(L"telegram desktop")) return Product::Telegram;
+    if(matches(L"steam")) return Product::Steam;
+    if(matches(L"discord")) return Product::Discord;
+    if(matches(L"amneziavpn") || matches(L"amnezia vpn")) return Product::Amnezia;
+    return Product::Unknown;
+}
+template<class Range>
+int uniqueProduct(const Range& list,Product key) {
+    if(key==Product::Unknown) return -1;
+    int index=-1,i=0;
+    for(const auto& item:list) {
+        if(product(item.name)==key) {
+            if(index>=0) return -1;
+            index=i;
+        }
+        ++i;
+    }
+    return index;
 }
 // Accessible names are not IDs. Never choose between duplicate matches.
 template<typename Range>

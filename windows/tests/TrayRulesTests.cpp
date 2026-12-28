@@ -16,6 +16,14 @@ int main(){
     assert(uniqueIndex(app,L"Telegram")==0);
     assert(uniqueIndex(app,L"Steam Beta")==3);
     assert(uniqueIndex(app,L"")==-1 && uniqueIndex(app,L"Tele")==-1);
+    assert(product(L"Telegram Desktop (2)")==Product::Telegram);
+    assert(product(L"STEAM: Online")==Product::Steam);
+    assert(product(L"Discord — Voice")==Product::Discord);
+    assert(product(L"C:\\Apps\\AmneziaVPN.exe",true)==Product::Amnezia);
+    assert(product(L"Discord Canary")==Product::Unknown);
+    assert(product(L"SteamVR")==Product::Unknown);
+    assert(product(L"fake Telegram.exe",true)==Product::Unknown);
+    assert(uniqueProduct(app,Product::Steam)==-1 && uniqueProduct(app,Product::Telegram)==0);
     for(int n=0;n<1000;++n){
         int total=0;
         for(int p=0;p<pages(n);++p) {

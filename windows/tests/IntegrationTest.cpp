@@ -3,11 +3,12 @@
 #include <cassert>
 #include <iostream>
 
-bool activateFrame(HWND hwnd,DWORD pid) {
+bool activateFrame(HWND hwnd,DWORD pid,bool remembered=true,bool twice=false) {
     auto job=std::make_shared<tray::Job>();
     job->target.pid=pid;
     job->target.owner=hwnd;
-    job->remembered=hwnd;
+    job->remembered=remembered?hwnd:nullptr;
+    job->twice=twice;
     job->action=true;
     job->ambiguous=true; // Never invoke any real Explorer buttons in this test.
     tray::submit(job);
@@ -42,6 +43,15 @@ int main() {
     assert(activateFrame(frame,GetCurrentProcessId()) && IsWindowVisible(frame));
     ShowWindow(frame,SW_SHOWMINNOACTIVE);
     assert(activateFrame(frame,GetCurrentProcessId()) && !IsIconic(frame));
+    ShowWindow(frame,SW_HIDE);
+    assert(activateFrame(frame,GetCurrentProcessId(),false,true) && IsWindowVisible(frame));
+    HWND otherFrame=CreateWindowExW(0,L"STATIC",L"Second frame",WS_OVERLAPPEDWINDOW,
+        -4000,-4000,400,300,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    ShowWindow(frame,SW_HIDE);
+    assert(otherFrame && !activateFrame(frame,GetCurrentProcessId(),false));
+    assert(!IsWindowVisible(frame) && !IsWindowVisible(otherFrame));
+    assert(activateFrame(frame,GetCurrentProcessId()) && !IsWindowVisible(otherFrame));
+    DestroyWindow(otherFrame);
     DestroyWindow(frame);
     std::cout<<"Reclaimed edges, protected insets and restored real hidden/minimized windows\n";
 }

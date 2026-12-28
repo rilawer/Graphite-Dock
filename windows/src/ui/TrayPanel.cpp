@@ -267,8 +267,8 @@ struct Panel {
         }
         RECT old{};
         GetWindowRect(window,&old);
-        const bool top=(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
-        if(!EqualRect(&rect,&old) || top!=options.topmost || (!concealed && !IsWindowVisible(window))) {
+        const bool isTopmost=(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
+        if(!EqualRect(&rect,&old) || isTopmost!=options.topmost || (!concealed && !IsWindowVisible(window))) {
             UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
 #ifndef GRAPHITE_TRAY_TEST
             if(!concealed) flags|=SWP_SHOWWINDOW;
@@ -405,6 +405,8 @@ struct Panel {
             action->context=right;action->twice=twice;
             action->target=items[key];
             action->ambiguous=ambiguous;
+            const auto brand=product(action->target.name);
+            action->allowAlias=brand!=Product::Unknown && uniqueProduct(items,brand)==key;
             if(auto it=frames.find(action->target.pid);it!=frames.end()) action->remembered=it->second;
             action->started=GetTickCount64();
             deadline=action->started+1600;
@@ -529,6 +531,7 @@ struct Panel {
         }
         if(!scan && now>=refreshAt) {
             scan=std::make_shared<Job>();
+            scan->deep=std::any_of(items.begin(),items.end(),[](const Item& i){return !i.self && (!i.pid || !i.owner);});
             submit(scan);
             refreshAt=now+6000;
         }
@@ -734,6 +737,7 @@ void prepare(const wchar_t* directory) {
     logs=std::filesystem::path(directory)/L"diagnostics";
     previous.clear();
     warm=std::make_shared<Job>();
+    warm->deep=true;
     submit(warm);
 }
 bool prepared() {return warm && warm->ready;}
@@ -757,9 +761,9 @@ void refresh() {
     if(panel.scan) panel.scan->cancelled=true;
     panel.scan.reset();panel.refreshAt=0;panel.deviceAt=0;
 }
-void configure(Options next) {
-    if(!next.valid()) return;
-    options=next;
+void configure(Options value) {
+    if(!value.valid()) return;
+    options=value;
     if(!panel.window) return;
     panel.cancelClick();panel.painter.images.clear();
     panel.arrange();panel.resetLayout();

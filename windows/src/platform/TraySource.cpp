@@ -1,5 +1,6 @@
 #include "platform/TraySource.h"
 #include "platform/TrayRules.h"
+#include "platform/TrayFrames.h"
 #include <ole2.h>
 #include <dwmapi.h>
 #include "platform/TrayLookup.h"
@@ -159,71 +160,78 @@ std::vector<Button> buttons() {
     }
     return result;
 }
-// A stale tooltip must never launch a new process or pick an arbitrary window.
-bool restore(const Job& job) {
-    auto& t=job.target;
-    if(!t.pid || job.cancelled || (!t.owner && t.image.empty())) return false;
-    HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,t.pid);
-    if(!h) return false;
-    wchar_t image[2048]{};
-    DWORD len=2048;
-    bool valid=QueryFullProcessImageNameW(h,0,image,&len)!=FALSE;
-    CloseHandle(h);
-    if(!valid || (!t.owner && _wcsicmp(image,t.image.c_str()))) return false;
-    const auto leaf=wcsrchr(image,L'\\');
-    if(leaf && (!_wcsicmp(leaf+1,L"explorer.exe") || !_wcsicmp(leaf+1,L"ApplicationFrameHost.exe"))) return false;
-    struct Search {DWORD pid;HWND remembered;HWND frame{};int best{},ties{};} search{t.pid,job.remembered};
-    EnumWindows([](HWND w,LPARAM l)->BOOL {
-        auto& m=*reinterpret_cast<Search*>(l);
-        if(process(w)!=m.pid || GetWindow(w,GW_OWNER) ||
-           (GetWindowLongPtrW(w,GWL_EXSTYLE)&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE))) return TRUE;
-        DWORD cloaked{};
-        if(SUCCEEDED(DwmGetWindowAttribute(w,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked) return TRUE;
-        RECT r{};
-        if(!GetWindowRect(w,&r) || (!IsIconic(w) && (r.right-r.left<200 || r.bottom-r.top<120))) return TRUE;
-        const bool known=w==m.remembered;
-        if(!known && !GetWindowTextLengthW(w)) return TRUE;
-        int score=known?4:IsWindowVisible(w)?3:(GetWindowLongPtrW(w,GWL_STYLE)&WS_CAPTION)?2:1;
-        if(score>m.best) {m.frame=w;m.best=score;m.ties=1;}
-        else if(score==m.best) ++m.ties;
-        return TRUE;
-    },reinterpret_cast<LPARAM>(&search));
-    if(search.ties!=1 || job.cancelled || process(search.frame)!=t.pid) return false;
-    ShowWindowAsync(search.frame,IsIconic(search.frame)?SW_RESTORE:SW_SHOW);
-    for(int i=0;i<24 && !job.cancelled && process(search.frame)==t.pid;++i) {
-        if(IsWindowVisible(search.frame) && !IsIconic(search.frame)) {
-            SetForegroundWindow(search.frame);
-            return true;
+// Hash the actual imagery in the worker, not the transient HICON value.
+// Reuse the texture when Explorer replaces a handle with identical pixels.
+unsigned long long fingerprint(HICON icon) {
+    ICONINFO info{};
+    if(!icon || !GetIconInfo(icon,&info)) return 0;
+    unsigned long long result=14695981039346656037ULL;
+    for(HBITMAP bitmap:{info.hbmColor,info.hbmMask}) {
+        if(!bitmap) continue;
+        BITMAP bm{};
+        unsigned char bytes[65536];
+        if(!GetObjectW(bitmap,sizeof(bm),&bm) || bm.bmHeight<=0 || bm.bmWidthBytes<=0 ||
+           bm.bmHeight>65536/bm.bmWidthBytes) result=0;
+        else if(result) {
+            const LONG len=bm.bmHeight*bm.bmWidthBytes;
+            if(GetBitmapBits(bitmap,len,bytes)!=len) result=0;
+            else {
+                result=(result^bm.bmWidth)*1099511628211ULL;
+                for(LONG n=0;n<len;++n) result=(result^bytes[n])*1099511628211ULL;
+            }
         }
-        Sleep(10);
+        DeleteObject(bitmap);
     }
-    return false;
+    return result;
 }
-bool activate(const Job& job) {
+void supplement(Job& job) {
+    // The accessible tree sometimes exposes a live icon missing from the
+    // notification snapshot. Keep its exact button name for the action.
+    auto list=buttons();
+    job.accessible=list.size();
+    for(const auto& button:list) {
+        if(job.cancelled) break;
+        if(uniqueIndex(list,button.name)<0) continue;
+        const auto brand=product(button.name);
+        auto exists=[&](const Item& i){
+            return !_wcsicmp(i.name.c_str(),button.name.c_str()) ||
+                   (brand!=Product::Unknown && (product(i.name)==brand || product(i.image,true)==brand));
+        };
+        if(std::any_of(job.items.begin(),job.items.end(),exists)) continue;
+        Item item{};
+        item.name=button.name;
+        job.items.push_back(std::move(item));
+    }
+}
+bool activate(Job& job) {
     if(job.target.owner && process(job.target.owner)!=job.target.pid) return false;
-    if(!job.context && restore(job)) return true;
-    if(job.ambiguous || job.cancelled) return false;
+    if(!job.context && !job.twice && frames::restore(job)) return true;
+    if(job.ambiguous || job.cancelled) return job.twice && !job.context && frames::restore(job);
     auto list=buttons();
     int index=uniqueIndex(list,job.target.name);
+    if(index<0 && job.allowAlias) index=uniqueProduct(list,product(job.target.name));
     if(job.cancelled) return false;
     if(index>=0) {
         auto& button=list[index].element;
         if(job.context) {
             ComPtr<IUIAutomationElement3> element;
+            job.method="context";
             return SUCCEEDED(button.As(&element)) && !job.cancelled && element->ShowContextMenu()==S_OK;
         }
         auto legacy=[&]{
+            job.method="default";
             ComPtr<IUIAutomationLegacyIAccessiblePattern> pattern;
             return SUCCEEDED(button->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId,IID_PPV_ARGS(pattern.GetAddressOf())))
                 && pattern && !job.cancelled && pattern->DoDefaultAction()==S_OK;
         };
         if(job.twice && legacy()) return true;
+        job.method="invoke";
         ComPtr<IUIAutomationInvokePattern> invoke;
         if(SUCCEEDED(button->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(invoke.GetAddressOf())))
             && invoke && !job.cancelled && invoke->Invoke()==S_OK) return true;
         if(!job.twice && legacy()) return true;
     }
-    return false;
+    return job.twice && !job.context && frames::restore(job);
 }
 void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
     std::unique_ptr<std::shared_ptr<Job>> holder(static_cast<std::shared_ptr<Job>*>(context));
@@ -234,15 +242,12 @@ void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
             else {
                 job.items=snapshot(job.com);
                 job.original=job.items.size();
-                if(job.items.empty() && !job.cancelled) lookup::append(job);
+                if(!job.cancelled && (job.original==0 || job.deep)) lookup::append(job);
+                if(!job.cancelled && (job.original==0 || job.deep)) supplement(job);
                 std::stable_partition(job.items.begin(),job.items.end(),[](auto& item){return item.promoted;});
-                if(job.items.empty() && !job.cancelled) {
-                    for(auto& button:buttons()) {
-                        Item item;
-                        ++job.accessible;
-                        item.name=std::move(button.name);
-                        job.items.push_back(std::move(item));
-                    }
+                for(auto& item:job.items) {
+                    if(job.cancelled) break;
+                    item.fingerprint=fingerprint(item.icon.get());
                 }
                 job.success=true;
             }
