@@ -26,6 +26,7 @@ struct Job {
     unsigned keys{},matches{},probes{};
     size_t original{},accessible{};
     Item target;
+    POINT point{};
     HWND remembered{};
     ULONGLONG started{};
     const char* method="unavailable";

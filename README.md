@@ -1,6 +1,6 @@
 # Graphite Dock for Windows 11
 
-**0.31.6 · Windows 11 x64 · C++20**
+**0.31.7 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
@@ -14,6 +14,8 @@ In the Russian settings, choose **Общие → Заменить панель �
 - Press **Ctrl+Alt+T** to toggle the native Windows taskbar and tray. Use the same shortcut again after using the tray. The dock context menu also offers this action.
 - Press **Ctrl+Alt+F11** to restore the taskbar and turn replacement off. A second GraphiteDock.exe process handles emergency recovery independently of the dock UI. Exiting the dock normally restores the taskbar while keeping your preference for the next launch.
 - If both processes were stopped, use the Start menu recovery shortcut or run `GraphiteDock.exe --restore-taskbar`. Details and limitations are in the [Russian guide](docs/GUIDE.ru.md).
+
+Tray callbacks for recognized Qt and Electron owners follow [Qt](https://github.com/qt/qtbase/blob/dev/src/plugins/platforms/windows/qwindowssystemtrayicon.cpp) and [Electron](https://github.com/electron/electron/blob/main/shell/browser/ui/win/notify_icon_host.cc). Other applications use the shell accessibility path. Disable both always-on-top and auto-hide for overlap-only hiding.
 
 ## Install
 

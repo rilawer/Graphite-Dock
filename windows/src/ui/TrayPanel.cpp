@@ -1,6 +1,7 @@
 #include "ui/TrayPanel.h"
 #include "platform/TraySource.h"
 #include "platform/TrayRules.h"
+#include "platform/TrayEvents.h"
 #include "ui/ContextMenu.h"
 #include "ui/Graphite.h"
 #include "graphics/DockBackBuffer.h"
@@ -95,7 +96,11 @@ struct Panel {
         if(immediate || !options.duration || !graphite::animations() || !SetTimer(window,7,16,nullptr)) {
             transition=0;visibility=hide?0.f:1.f;
         }
-        if(!hide) {layout();ShowWindow(window,SW_SHOWNOACTIVATE);backdrop();}
+        if(!hide) {
+            layout();ShowWindow(window,SW_SHOWNOACTIVATE);
+            if(!options.topmost) SetWindowPos(window,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+            backdrop();
+        }
         if(!transition && hide) ShowWindow(window,SW_HIDE);
         else InvalidateRect(window,nullptr,FALSE);
     }
@@ -405,6 +410,7 @@ struct Panel {
             action->action=true;
             action->context=right;action->twice=twice;
             action->target=items[key];
+            GetCursorPos(&action->point);
             action->ambiguous=ambiguous;
             const auto brand=product(action->target.name);
             action->allowAlias=brand!=Product::Unknown && uniqueProduct(items,brand)==key;
@@ -432,7 +438,7 @@ struct Panel {
         lastKey=id;lastClick=now;lastSucceeded=false;
         // A known frame can open immediately. For accessibility-only icons wait
         // for the system's double-click interval so Invoke is never sent twice.
-        if(!items[key].self && (!items[key].pid || items[key].endpoint) && SetTimer(window,clickTimer,GetDoubleClickTime(),nullptr)) {
+        if(!items[key].self && (!items[key].pid || items[key].endpoint || handler(items[key].owner,items[key].id)!=Handler::Other) && SetTimer(window,clickTimer,GetDoubleClickTime(),nullptr)) {
             pending=key;return;
         }
         click(key,false);
@@ -448,6 +454,7 @@ struct Panel {
             std::ofstream out(logs/L"runtime-windows.log",std::ios::app);
             out<<"tray action="<<(completed->context?"menu":"open")<<" pid="<<completed->target.pid
                <<" elapsed_ms="<<GetTickCount64()-completed->started<<" success="<<ok
+               <<" owner="<<bool(completed->target.owner)<<" id="<<completed->target.id<<" cached="<<bool(completed->target.endpoint)
                <<" method="<<(completed->ready?completed->method:"timeout")
                <<" double="<<completed->twice<<" timeout="<<!completed->ready<<" ambiguous="<<completed->ambiguous<<"\n";
         } catch(...) {}
@@ -806,7 +813,7 @@ void tick(bool full,bool menu) {
     POINT cursor{};GetCursorPos(&cursor);
     POINT local=cursor;ScreenToClient(p.window,&local);
     auto now=GetTickCount64();
-    if(options.automatic && p.contextPid) {
+    if(p.contextPid) {
         GUITHREADINFO info{sizeof(info)};
         DWORD pid{};
         if(GetGUIThreadInfo(0,&info) && info.hwndMenuOwner &&
@@ -815,7 +822,19 @@ void tick(bool full,bool menu) {
     }
     if(corner(cursor) || (!p.concealed && p.contains(local)) || p.down!=none || p.action || p.open || p.pending>=0 || menu || menuActive)
         p.keepUntil=now+650;
-    p.conceal(options.automatic && now>=p.keepUntil);
+    bool covered=false;
+    HWND fg=GetForegroundWindow();
+    DWORD pid{};
+    if(!options.automatic && !options.topmost && fg && !IsIconic(fg) && fg!=GetShellWindow() &&
+       GetWindowThreadProcessId(fg,&pid) && pid!=GetCurrentProcessId()) {
+        RECT bounds{},area=p.bar,common{};
+        MapWindowPoints(p.window,nullptr,reinterpret_cast<POINT*>(&area),2);
+        wchar_t cls[64]{};
+        GetClassNameW(fg,cls,64);
+        covered=wcscmp(cls,L"WorkerW") && wcscmp(cls,L"Progman") &&
+            GetWindowRect(fg,&bounds) && IntersectRect(&common,&area,&bounds);
+    }
+    p.conceal((options.automatic || covered) && now>=p.keepUntil);
 }
 void close() {
     if(panel.window) DestroyWindow(panel.window);

@@ -5,6 +5,7 @@
 #include <dwmapi.h>
 #include "platform/TrayLookup.h"
 #include <UIAutomation.h>
+#include "platform/TrayEvents.h"
 #include <wrl/client.h>
 #include <mutex>
 #include <new>
@@ -284,6 +285,11 @@ bool invokeButton(Job& job,ComPtr<IUIAutomationElement> button) {
 }
 bool activate(Job& job) {
     if(job.target.owner && process(job.target.owner)!=job.target.pid) return false;
+    auto& t=job.target;
+    if(!job.cancelled && t.owner && dispatch(t.owner,t.pid,t.id,job.point,job.context,job.twice)) {
+        job.method="native-posted";
+        return true;
+    }
     if(!job.ambiguous && !job.cancelled) {
         auto cached=resolve(job.target);
         if(cached && invokeButton(job,cached)) return true;

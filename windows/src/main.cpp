@@ -5162,7 +5162,7 @@ static void CreateSettingsCenterControls(HWND hwnd) {
         c.traySliders[i]=slider(SettingsTray,115+42*i,f.name,5600+i*2,f.low,f.high,f.value,c.trayValues[i]);
     }
     c.trayBlur=toggle(SettingsTray,367,L"Размывать фон",5620,opt.blur);
-    c.trayTop=toggle(SettingsTray,409,L"Поверх обычных окон",5621,opt.topmost);
+    c.trayTop=toggle(SettingsTray,409,L"Всегда поверх окон (выкл. — скрывать при перекрытии)",5621,opt.topmost);
     c.trayAuto=toggle(SettingsTray,451,L"Автоскрытие трея · показать в правом нижнем углу",5622,opt.automatic);
 
     c.autoStartCheck=toggle(SettingsGeneral,127,L"Запускать вместе с Windows",SettingsAutoStartId,IsAutoStartEnabled());

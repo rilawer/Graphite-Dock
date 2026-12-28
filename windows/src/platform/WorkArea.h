@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <shellapi.h>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace taskbar {
 // Only reclaim an inset whose boundary actually coincides with Explorer.
@@ -53,6 +56,24 @@ inline RECT reserved(RECT screen,RECT work,int edge,int pixels,int tray) {
     return work;
 }
 
+// Single legacy shell strip. Never discard multiple independent reservations.
+inline RECT legacyStrip(RECT screen,RECT work,int dpi) {
+    LONG gaps[]={work.left-screen.left,work.top-screen.top,screen.right-work.right,screen.bottom-work.bottom};
+    int count=0;
+    for(auto g:gaps) if(g) {
+        if(g<0 || (std::abs(g-MulDiv(48,dpi,96))>2 && std::abs(g-MulDiv(40,dpi,96))>2)) return work;
+        ++count;
+    }
+    return count==1?screen:work;
+}
+inline bool alignFrame(RECT frame,RECT before,RECT after,int tolerance,RECT& result) {
+    auto border=[&](LONG d){return d>=-2 && d<=tolerance;};
+    if(EqualRect(&before,&after) || !border(before.left-frame.left) || !border(before.top-frame.top) ||
+       !border(frame.right-before.right) || !border(frame.bottom-before.bottom)) return false;
+    result={frame.left+after.left-before.left,frame.top+after.top-before.top,
+        frame.right+after.right-before.right,frame.bottom+after.bottom-before.bottom};
+    return true;
+}
 struct WorkArea {
     RECT screen{},original{},base{},last{};
     bool captured{},owned{};
@@ -67,7 +88,38 @@ struct WorkArea {
         // Notify maximized windows without writing the user's profile.
         return SystemParametersInfoW(SPI_SETWORKAREA,0,&r,SPIF_SENDCHANGE)!=FALSE;
     }
-    HWND taskbar{};
+    HWND taskbar{},adjusted{};
+    RECT adjustedBounds{};
+    std::string previous;
+    void trace(RECT now,RECT target,RECT frame,const char* status) try {
+        std::ostringstream line;
+        line<<"workarea "<<status;
+        for(auto r:{screen,original,now,target,frame}) line<<" ["<<r.left<<","<<r.top<<","<<r.right<<","<<r.bottom<<"]";
+        if(previous==line.str()) return;
+        previous=line.str();
+        wchar_t root[4096]{};
+        auto n=GetEnvironmentVariableW(L"LOCALAPPDATA",root,4096);
+        if(!n || n>=4096) return;
+        auto dir=std::filesystem::path(root)/L"GraphiteDock"/L"config"/L"diagnostics";
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir/L"workarea.log",std::ios::app)<<previous<<std::endl;
+    } catch(...) {}
+    void checkFrame(RECT now,RECT target,int dpi) {
+        HWND fg=GetForegroundWindow();
+        RECT frame{},dest{};
+        if(!fg || !IsWindowVisible(fg) || !IsZoomed(fg) || IsIconic(fg) ||
+           MonitorFromWindow(fg,MONITOR_DEFAULTTONULL)!=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY) ||
+           !GetWindowRect(fg,&frame)) return;
+        if(!alignFrame(frame,original,target,MulDiv(16,dpi,96),dest)) {
+            adjusted=nullptr;
+            trace(now,target,frame,"maximized");return;
+        }
+        if(adjusted==fg && EqualRect(&adjustedBounds,&frame)) return;
+        adjusted=fg;adjustedBounds=frame;
+        const BOOL sent=SetWindowPos(fg,nullptr,dest.left,dest.top,dest.right-dest.left,dest.bottom-dest.top,
+            SWP_NOZORDER|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS|SWP_NOOWNERZORDER);
+        trace(now,target,frame,sent?"resize-request":"resize-failed");
+    }
     void capture(HWND shell) {
         RECT bar{};
         if(captured || !current(screen,original) || !GetWindowRect(shell,&bar)) return;
@@ -76,7 +128,9 @@ struct WorkArea {
         data.hWnd=shell;
         if(!SHAppBarMessage(ABM_GETTASKBARPOS,&data)) data.rc={};
         base=resolveInset(screen,original,bar,data.rc);
-        last=original;captured=true;
+        if(EqualRect(&base,&original)) base=legacyStrip(screen,original,GetDpiForWindow(shell));
+        last=original;captured=true;adjusted=nullptr;
+        trace(original,base,bar,"capture");
     }
     void sync(DWORD parent) {
         RECT monitor{},now{};
@@ -92,7 +146,8 @@ struct WorkArea {
             RECT bar{};
             if(!GetWindowRect(taskbar,&bar)) return;
             auto updated=reclaim(screen,now,bar);
-            if(EqualRect(&updated,&now)) return;
+            if(EqualRect(&updated,&now)) updated=legacyStrip(screen,now,GetDpiForWindow(taskbar));
+            if(EqualRect(&updated,&now)) {trace(now,base,bar,"external-change");return;}
             original=now;base=updated;last=now;owned=false;
         }
         HWND dock=FindWindowW(L"GraphiteDockNativeDock",nullptr);
@@ -101,8 +156,16 @@ struct WorkArea {
         int code=static_cast<int>(reinterpret_cast<ULONG_PTR>(GetPropW(dock,L"Graphite.Reserve")));
         const int height=static_cast<int>(reinterpret_cast<ULONG_PTR>(GetPropW(dock,L"Graphite.TrayHeight")));
         auto target=reserved(screen,base,code%4,code/4,MulDiv(std::clamp(height,59,83),GetDpiForWindow(dock),96));
-        if(IsRectEmpty(&target) || EqualRect(&now,&target)) return;
-        if(publish(target)) {owned=true;last=target;}
+        if(IsRectEmpty(&target)) return;
+        if(EqualRect(&now,&target)) {
+            if(!code && EqualRect(&target,&screen)) checkFrame(now,target,GetDpiForWindow(dock));
+            return;
+        }
+        if(publish(target)) {
+            owned=true;last=target;
+            RECT actual{},bounds{};
+            if(current(bounds,actual)) trace(actual,target,{},EqualRect(&actual,&target)?"applied":"overridden");
+        } else trace(now,target,{},"publish-failed");
     }
     void restore() {
         RECT monitor{},now{};

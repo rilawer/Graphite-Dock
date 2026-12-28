@@ -1,6 +1,7 @@
 #include "platform/WorkArea.h"
 #include "platform/TraySource.h"
 #include <cassert>
+#include "platform/TrayEvents.h"
 #include <iostream>
 
 bool activateFrame(HWND hwnd,DWORD pid,bool remembered=true,bool twice=false) {
@@ -21,13 +22,38 @@ bool activateFrame(HWND hwnd,DWORD pid,bool remembered=true,bool twice=false) {
     assert(job->ready);
     return job->success;
 }
+void testEvents(bool qt) {
+    WNDCLASSW cls{};
+    cls.hInstance=GetModuleHandleW(nullptr);cls.lpfnWndProc=DefWindowProcW;
+    cls.lpszClassName=qt?L"Qt6TrayIconMessageWindowClass":L"Electron_NotifyIconHostWindow";
+    assert(RegisterClassW(&cls));
+    HWND w=CreateWindowExW(0,cls.lpszClassName,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,cls.hInstance,nullptr);
+    UINT id=qt?0:42;
+    assert(w && !tray::dispatch(w,0,id,{},true,false));
+    for(int i=0;i<3;++i) {
+        assert(tray::dispatch(w,GetCurrentProcessId(),id,{320,450},i==1,i==2));
+        MSG m{};
+        UINT code=WM_APP+(qt?101:1);
+        assert(PeekMessageW(&m,w,code,code,PM_REMOVE));
+        assert(m.wParam==(qt?MAKEWPARAM(320,450):id));
+        assert(m.lParam==(i==2?WM_LBUTTONDBLCLK:i==1?(qt?WM_CONTEXTMENU:WM_RBUTTONDOWN):(qt?NIN_SELECT:WM_LBUTTONDOWN)));
+        if(qt && i==2) assert(PeekMessageW(&m,w,code,code,PM_REMOVE) && m.lParam==NIN_SELECT);
+    }
+    DestroyWindow(w);
+}
 int main() {
+    testEvents(true);testEvents(false);
     RECT s{0,0,1920,1080};
     for(auto b:{RECT{0,0,1920,48},RECT{0,1032,1920,1080},RECT{0,0,48,1080},RECT{1872,0,1920,1080}}) {
         RECT work{};
         assert(SubtractRect(&work,&s,&b));
         auto result=taskbar::reclaim(s,work,b);
         assert(EqualRect(&s,&result));
+        RECT resized{};
+        assert(taskbar::alignFrame(work,work,s,16,resized) && EqualRect(&resized,&s));
+        assert(!taskbar::alignFrame({15,40,645,712},work,s,16,resized));
+        auto legacy=taskbar::legacyStrip(s,work,96);
+        assert(EqualRect(&legacy,&s));
         RECT shifted{0,1100,1920,1148};
         auto recovered=taskbar::resolveInset(s,work,shifted,{});
         assert(EqualRect(&s,&recovered));
