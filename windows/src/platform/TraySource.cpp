@@ -1,6 +1,7 @@
 #include "platform/TraySource.h"
 #include "platform/TrayRules.h"
 #include <ole2.h>
+#include <dwmapi.h>
 #include "platform/TrayLookup.h"
 #include <UIAutomation.h>
 #include <wrl/client.h>
@@ -161,31 +162,47 @@ std::vector<Button> buttons() {
 // A stale tooltip must never launch a new process or pick an arbitrary window.
 bool restore(const Job& job) {
     auto& t=job.target;
-    if(!t.pid || t.image.empty() || job.cancelled) return false;
+    if(!t.pid || job.cancelled || (!t.owner && t.image.empty())) return false;
     HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,t.pid);
     if(!h) return false;
     wchar_t image[2048]{};
     DWORD len=2048;
-    bool same=QueryFullProcessImageNameW(h,0,image,&len) && !_wcsicmp(image,t.image.c_str());
+    bool valid=QueryFullProcessImageNameW(h,0,image,&len)!=FALSE;
     CloseHandle(h);
-    if(!same) return false;
-    struct Search {DWORD pid;HWND frame;int count;} search{t.pid};
+    if(!valid || (!t.owner && _wcsicmp(image,t.image.c_str()))) return false;
+    const auto leaf=wcsrchr(image,L'\\');
+    if(leaf && (!_wcsicmp(leaf+1,L"explorer.exe") || !_wcsicmp(leaf+1,L"ApplicationFrameHost.exe"))) return false;
+    struct Search {DWORD pid;HWND remembered;HWND frame{};int best{},ties{};} search{t.pid,job.remembered};
     EnumWindows([](HWND w,LPARAM l)->BOOL {
         auto& m=*reinterpret_cast<Search*>(l);
         if(process(w)!=m.pid || GetWindow(w,GW_OWNER) ||
            (GetWindowLongPtrW(w,GWL_EXSTYLE)&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE))) return TRUE;
+        DWORD cloaked{};
+        if(SUCCEEDED(DwmGetWindowAttribute(w,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) && cloaked) return TRUE;
         RECT r{};
-        if(!GetWindowTextLengthW(w) || !GetWindowRect(w,&r) ||
-           (!IsIconic(w) && (r.right-r.left<200 || r.bottom-r.top<120))) return TRUE;
-        m.frame=w;
-        return ++m.count<2;
+        if(!GetWindowRect(w,&r) || (!IsIconic(w) && (r.right-r.left<200 || r.bottom-r.top<120))) return TRUE;
+        const bool known=w==m.remembered;
+        if(!known && !GetWindowTextLengthW(w)) return TRUE;
+        int score=known?4:IsWindowVisible(w)?3:(GetWindowLongPtrW(w,GWL_STYLE)&WS_CAPTION)?2:1;
+        if(score>m.best) {m.frame=w;m.best=score;m.ties=1;}
+        else if(score==m.best) ++m.ties;
+        return TRUE;
     },reinterpret_cast<LPARAM>(&search));
-    if(search.count!=1 || job.cancelled || process(search.frame)!=t.pid) return false;
+    if(search.ties!=1 || job.cancelled || process(search.frame)!=t.pid) return false;
     ShowWindowAsync(search.frame,IsIconic(search.frame)?SW_RESTORE:SW_SHOW);
-    return SetForegroundWindow(search.frame) || IsWindowVisible(search.frame);
+    for(int i=0;i<24 && !job.cancelled && process(search.frame)==t.pid;++i) {
+        if(IsWindowVisible(search.frame) && !IsIconic(search.frame)) {
+            SetForegroundWindow(search.frame);
+            return true;
+        }
+        Sleep(10);
+    }
+    return false;
 }
 bool activate(const Job& job) {
     if(job.target.owner && process(job.target.owner)!=job.target.pid) return false;
+    if(!job.context && restore(job)) return true;
+    if(job.ambiguous || job.cancelled) return false;
     auto list=buttons();
     int index=uniqueIndex(list,job.target.name);
     if(job.cancelled) return false;
@@ -206,7 +223,7 @@ bool activate(const Job& job) {
             && invoke && !job.cancelled && invoke->Invoke()==S_OK) return true;
         if(!job.twice && legacy()) return true;
     }
-    return !job.context && restore(job);
+    return false;
 }
 void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
     std::unique_ptr<std::shared_ptr<Job>> holder(static_cast<std::shared_ptr<Job>*>(context));

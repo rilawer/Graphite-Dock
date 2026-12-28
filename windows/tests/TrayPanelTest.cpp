@@ -68,7 +68,6 @@ void exercise(HWND owner) {
         auto send=[&](int x,int y,bool context) {
             SendMessageW(panel,context?WM_RBUTTONDOWN:WM_LBUTTONDOWN,0,MAKELPARAM(x,y));
             SendMessageW(panel,context?WM_RBUTTONUP:WM_LBUTTONUP,0,MAKELPARAM(x,y));
-            SendMessageW(panel,WM_TIMER,6,0);
             tray::sync(owner,true,{});
         };
         auto px=[&](int n){return MulDiv(n,GetDpiForWindow(panel),96);};
@@ -99,7 +98,6 @@ void exercise(HWND owner) {
         SendMessageW(panel,WM_LBUTTONUP,0,pin);
         SendMessageW(panel,WM_LBUTTONDBLCLK,MK_LBUTTON,pin);
         SendMessageW(panel,WM_LBUTTONUP,0,pin);
-        SendMessageW(panel,WM_TIMER,6,0);
         tray::sync(owner,true,{});
         assert(actions==before+3 && !native());
         send(px(33),r.bottom-px(33),false);

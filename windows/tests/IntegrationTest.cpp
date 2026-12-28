@@ -1,0 +1,47 @@
+#include "platform/WorkArea.h"
+#include "platform/TraySource.h"
+#include <cassert>
+#include <iostream>
+
+bool activateFrame(HWND hwnd,DWORD pid) {
+    auto job=std::make_shared<tray::Job>();
+    job->target.pid=pid;
+    job->target.owner=hwnd;
+    job->remembered=hwnd;
+    job->action=true;
+    job->ambiguous=true; // Never invoke any real Explorer buttons in this test.
+    tray::submit(job);
+    auto end=GetTickCount64()+4000;
+    while(!job->ready && GetTickCount64()<end) {
+        MSG m{};
+        while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&m);
+        Sleep(5);
+    }
+    assert(job->ready);
+    return job->success;
+}
+int main() {
+    RECT s{0,0,1920,1080};
+    for(auto b:{RECT{0,0,1920,48},RECT{0,1032,1920,1080},RECT{0,0,48,1080},RECT{1872,0,1920,1080}}) {
+        RECT work{};
+        assert(SubtractRect(&work,&s,&b));
+        auto result=taskbar::reclaim(s,work,b);
+        assert(EqualRect(&s,&result));
+    }
+    RECT other{0,128,1920,1020};
+    auto unchanged=taskbar::reclaim(s,other,{0,0,1920,48});
+    assert(EqualRect(&unchanged,&other));
+    assert(taskbar::reserved(s,s,0,96,63).bottom==984);
+    assert(taskbar::reserved(s,s,0,0,63).bottom==1080);
+    auto left=taskbar::reserved(s,s,2,80,63);
+    assert(left.left==80 && left.bottom==1017);
+    HWND frame=CreateWindowExW(0,L"STATIC",L"Tray activation",WS_OVERLAPPEDWINDOW,
+        -4000,-4000,400,300,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    assert(frame && !IsWindowVisible(frame));
+    assert(!activateFrame(frame,0));
+    assert(activateFrame(frame,GetCurrentProcessId()) && IsWindowVisible(frame));
+    ShowWindow(frame,SW_SHOWMINNOACTIVE);
+    assert(activateFrame(frame,GetCurrentProcessId()) && !IsIconic(frame));
+    DestroyWindow(frame);
+    std::cout<<"Reclaimed edges, protected insets and restored real hidden/minimized windows\n";
+}

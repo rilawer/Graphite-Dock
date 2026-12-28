@@ -1,4 +1,5 @@
 #include <iterator>
+#include "platform/WorkArea.h"
 #include "platform/Taskbar.h"
 #include "platform/Startup.h"
 #include <cwchar>
@@ -62,12 +63,14 @@ bool sameImage(HANDLE parent) {
            !_wcsicmp(image,CurrentExecutablePath().c_str());
 }
 struct Bar {
+    WorkArea area;
     HWND window{};
     DWORD pid{};
     bool changed=false;
     unsigned attempts=0;
     bool valid() const {return window && windowPid(window)==pid && window==primary();}
     void restore() {
+        area.restore();
         if(changed && valid()) ShowWindowAsync(window,SW_SHOWNOACTIVATE);
         changed=false;
         attempts=0;
@@ -77,6 +80,7 @@ struct Bar {
 } // namespace
 
 int guard(const wchar_t* parentId) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     wchar_t* end{};
     const auto pid=wcstoul(parentId,&end,10);
     if(!pid || *end) return 1;
@@ -108,9 +112,11 @@ int guard(const wchar_t* parentId) {
                 missing=0;
                 if(++bar.attempts>3) return 5;
                 if(!SetEvent(signals.owned.value)) return 6;
+                bar.area.capture(bar.window);
                 bar.changed=true;
                 if(!ShowWindowAsync(bar.window,SW_HIDE)) return 7;
             } else if(bar.changed) {
+                bar.area.sync(pid);
                 bar.attempts=0;
             } else if(++missing>20) {
                 // A panel already hidden by another application is not ours.

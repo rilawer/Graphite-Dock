@@ -161,7 +161,7 @@ static constexpr int kDockMinimumEndHeadroomLogical = 64;
 enum class DockDisplayMode {
     AlwaysVisible,
     AutoHide,
-    HideOnOverlap
+    HideOnOverlap, Overlay, Reserve
 };
 
 struct DockBehaviorSettings {
@@ -475,6 +475,12 @@ static fs::path ConfigFile(const wchar_t* name) {
 }
 
 static bool g_taskbarHidden=false;
+static DockDisplayMode DisplayMode() {
+    if(g_behavior.mode==DockDisplayMode::AlwaysVisible && g_taskbarHidden) return DockDisplayMode::HideOnOverlap;
+    if(g_behavior.mode==DockDisplayMode::Overlay || g_behavior.mode==DockDisplayMode::Reserve)
+        return DockDisplayMode::AlwaysVisible;
+    return g_behavior.mode;
+}
 static ULONGLONG g_prepareUntil{};
 static bool EnableReplacement() {
     if(!taskbar::enable(g_hwnd,true)) return false;
@@ -564,6 +570,8 @@ static void LoadBehaviorSettings() {
         if (key == L"mode") {
             if (value == L"auto-hide" || value == L"autohide") g_behavior.mode = DockDisplayMode::AutoHide;
             else if (value == L"hide-on-overlap" || value == L"overlap") g_behavior.mode = DockDisplayMode::HideOnOverlap;
+            else if(value==L"overlay") g_behavior.mode=DockDisplayMode::Overlay;
+            else if(value==L"reserve") g_behavior.mode=DockDisplayMode::Reserve;
             else g_behavior.mode = DockDisplayMode::AlwaysVisible;
         } else if (key == L"position" || key == L"edge") {
             if (value == L"top") g_behavior.edge = DockEdge::Top;
@@ -3355,6 +3363,7 @@ static bool ApplyRunningState(std::vector<RunningWindowInfo> windows) {
     g_windowIdentityByHandle.reserve(windows.size());
     for (const auto& window : windows) {
         g_windowIdentityByHandle.emplace(window.handle, window);
+        if(taskbar::enabled()) tray::remember(window.handle,window.processId);
     }
 
     HWND foreground = GetForegroundWindow();
@@ -4292,8 +4301,12 @@ static void LayoutWindow() {
 
     const RECT bounds = g_dockMonitorInfo.rcMonitor;
     RECT work = g_dockMonitorInfo.rcWork;
-    // Windows 11 reserves a strip at the bottom. Only adjust our own window.
-    if(g_taskbarHidden) work.bottom=bounds.bottom;
+    // The guard owns the temporary work area. Never offset the dock twice.
+    if(g_taskbarHidden) work=bounds;
+    if(g_taskbarHidden && g_behavior.mode==DockDisplayMode::Reserve) {
+        const int edge=g_behavior.edge==DockEdge::Top?1:g_behavior.edge==DockEdge::Left?2:g_behavior.edge==DockEdge::Right?3:0;
+        SetPropW(g_hwnd,L"Graphite.Reserve",reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(4*(panelBaseThickness+margin)+edge)));
+    } else RemovePropW(g_hwnd,L"Graphite.Reserve");
     const int workWidth = work.right - work.left;
     const int workHeight = work.bottom - work.top;
     int x = 0;
@@ -4656,6 +4669,11 @@ static void UpdateDockBehavior(HWND hwnd) {
     const ULONGLONG now = GetTickCount64();
     if (g_trayDockManuallyHidden) return;
 
+    if(g_taskbarHidden) {
+        const bool full=tray::isFullscreen();
+        tray::tick(DisplayMode()==DockDisplayMode::HideOnOverlap,DisplayMode()==DockDisplayMode::AutoHide,full);
+        if(full && !g_dragging) {SetDockVisibilityTarget(true,hwnd);return;}
+    }
     // Do not move the dock while one of its own menus/settings is being used.
     if (g_dockContextMenuOpen || (g_settingsHwnd && IsWindowVisible(g_settingsHwnd) && !IsIconic(g_settingsHwnd))) {
         g_mouseInside = false;
@@ -4680,7 +4698,7 @@ static void UpdateDockBehavior(HWND hwnd) {
         g_startMenuVisibleCache = false;
     }
     // Also cover Start opened from the keyboard or taskbar, not only our dock button.
-    if (g_behavior.mode == DockDisplayMode::HideOnOverlap && IsStartMenuExperienceVisible()) {
+    if (DisplayMode() == DockDisplayMode::HideOnOverlap && IsStartMenuExperienceVisible()) {
         g_mouseInside = false;
         g_mouseX = 0;
         g_lastDockPointerAt = now;
@@ -4693,7 +4711,7 @@ static void UpdateDockBehavior(HWND hwnd) {
     // visible dock surface because of animation headroom.
     UpdateDockHoverStateFromPhysicalCursor(hwnd);
 
-    if (g_behavior.mode == DockDisplayMode::AlwaysVisible) {
+    if (DisplayMode() == DockDisplayMode::AlwaysVisible) {
         SetDockVisibilityTarget(false, hwnd);
         return;
     }
@@ -4710,7 +4728,7 @@ static void UpdateDockBehavior(HWND hwnd) {
     if (!GetCursorPos(&cursor)) return;
     const bool pointerOverVisibleDock = IsPointerOverVisibleDockSurface(cursor);
     const bool pointerOverPreview = IsPointerOverPreview(cursor);
-    const bool pointerAtReveal = IsPointerNearDockReveal(cursor);
+    const bool pointerAtReveal = IsPointerNearDockReveal(cursor) && !(g_taskbarHidden && tray::corner(cursor));
     const bool dockIsShowingOrShown = g_dockVisibilityProgress < 0.98f ||
         (g_dockVisibilityAnimating && g_dockVisibilityTargetProgress < 0.5f);
     const bool pointerInHysteresis = dockIsShowingOrShown && IsPointerInDockHysteresisZone(cursor);
@@ -4724,13 +4742,13 @@ static void UpdateDockBehavior(HWND hwnd) {
     bool shouldHide = false;
     if (pointerInSafeZone) {
         shouldHide = false;
-    } else if (g_behavior.mode == DockDisplayMode::AutoHide) {
+    } else if (DisplayMode() == DockDisplayMode::AutoHide) {
         // Do not collapse on a one-pixel leave or on a transient cursor sample.
         // The reveal corridor above holds the dock during approach; this minimum
         // exit grace keeps the visible panel stable when a pointer crosses its edge.
         const ULONGLONG hideDelay = static_cast<ULONGLONG>(std::max(500, g_behavior.hideDelayMs));
         shouldHide = g_lastDockPointerAt != 0 && now - g_lastDockPointerAt >= hideDelay;
-    } else if (g_behavior.mode == DockDisplayMode::HideOnOverlap) {
+    } else if (DisplayMode() == DockDisplayMode::HideOnOverlap) {
         if (ForegroundWindowOverlapsDock()) {
             if (g_overlapHideCandidateAt == 0) g_overlapHideCandidateAt = now;
             const ULONGLONG overlapGrace = static_cast<ULONGLONG>(
@@ -5026,12 +5044,12 @@ static void CreateSettingsCenterControls(HWND hwnd) {
     CreateSettingsLabel(hwnd,SettingsAppearance,L"Стиль значков меняется при сохранении",504,461,334);
 
     c.modeCombo=combo(SettingsBehavior,128,L"Отображение",SettingsModeComboId);
-    AddComboOption(g_settingsControls.modeCombo, L"Всегда показывать");
+    AddComboOption(g_settingsControls.modeCombo, L"По умолчанию (умное скрытие при замене)");
     AddComboOption(g_settingsControls.modeCombo, L"Автоматически скрывать");
     AddComboOption(g_settingsControls.modeCombo, L"Скрывать при перекрытии окнами");
-    SendMessageW(g_settingsControls.modeCombo, CB_SETCURSEL,
-        g_behavior.mode == DockDisplayMode::AutoHide ? 1 :
-        (g_behavior.mode == DockDisplayMode::HideOnOverlap ? 2 : 0), 0);
+    AddComboOption(g_settingsControls.modeCombo,L"Поверх окон");
+    AddComboOption(g_settingsControls.modeCombo,L"Резервировать место при замене");
+    SendMessageW(g_settingsControls.modeCombo,CB_SETCURSEL,static_cast<int>(g_behavior.mode),0);
 
     c.edgeCombo=combo(SettingsBehavior,195,L"Положение",SettingsEdgeComboId);
     AddComboOption(g_settingsControls.edgeCombo, L"Снизу");
@@ -5168,8 +5186,7 @@ static bool ApplySettingsCenter(HWND owner) {
 
     DockBehaviorSettings candidate = g_behavior;
     const int modeIndex = static_cast<int>(SendMessageW(g_settingsControls.modeCombo, CB_GETCURSEL, 0, 0));
-    candidate.mode = modeIndex == 1 ? DockDisplayMode::AutoHide :
-        (modeIndex == 2 ? DockDisplayMode::HideOnOverlap : DockDisplayMode::AlwaysVisible);
+    candidate.mode=static_cast<DockDisplayMode>(std::clamp(modeIndex,0,4));
     const int edgeIndex = static_cast<int>(SendMessageW(g_settingsControls.edgeCombo, CB_GETCURSEL, 0, 0));
     candidate.edge = edgeIndex == 1 ? DockEdge::Top : edgeIndex == 2 ? DockEdge::Left :
         edgeIndex == 3 ? DockEdge::Right : DockEdge::Bottom;
@@ -5198,7 +5215,9 @@ static bool ApplySettingsCenter(HWND owner) {
     std::string behaviorText =
         "# Graphite Dock " GRAPHITE_DOCK_VERSION " Settings Center\r\n"
         "mode=" + std::string(candidate.mode == DockDisplayMode::AutoHide ? "auto-hide" :
-            candidate.mode == DockDisplayMode::HideOnOverlap ? "hide-on-overlap" : "always-visible") + "\r\n";
+            candidate.mode == DockDisplayMode::HideOnOverlap ? "hide-on-overlap" :
+            candidate.mode == DockDisplayMode::Reserve ? "reserve" :
+            candidate.mode == DockDisplayMode::Overlay ? "overlay" : "always-visible") + "\r\n";
     behaviorText += "position=" + std::string(candidate.edge == DockEdge::Top ? "top" :
         candidate.edge == DockEdge::Left ? "left" : candidate.edge == DockEdge::Right ? "right" : "bottom") + "\r\n";
     behaviorText += "edge_margin=" + std::to_string(candidate.edgeMargin) + "\r\n";
@@ -5986,7 +6005,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
                     return !item.closingWindows.empty();
                 });
             SetBehaviorPeriod(hwnd, performance::behaviorPeriod(
-                g_behavior.mode == DockDisplayMode::AlwaysVisible, g_trayDockManuallyHidden, busy));
+                DisplayMode() == DockDisplayMode::AlwaysVisible, g_trayDockManuallyHidden, busy));
         } else if (wParam == kShellRecoveryTimerId) {
             KillTimer(hwnd, kShellRecoveryTimerId);
             if (!AddTrayIcon(hwnd)) SetTimer(hwnd, kShellRecoveryTimerId, 3000, nullptr);

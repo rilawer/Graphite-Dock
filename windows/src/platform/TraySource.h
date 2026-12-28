@@ -23,6 +23,9 @@ struct Job {
     unsigned keys{},matches{},probes{};
     size_t original{},accessible{};
     Item target;
+    HWND remembered{};
+    ULONGLONG started{};
+    bool ambiguous{};
     std::vector<Item> items;
 };
 // A blocked shell extension must never stall painting or taskbar recovery.

@@ -23,6 +23,7 @@ constexpr UINT_PTR hoverTimer=1,leaveTimer=2,resultTimer=3;
 constexpr wchar_t className[]=L"GraphiteDock.TrayPanel";
 struct Cell {int key; RECT rect;};
 std::shared_ptr<Job> warm;
+std::map<DWORD,HWND> frames;
 std::filesystem::path logs;
 std::string previous;
 void diagnose(const Job& job,bool initial) try {
@@ -49,7 +50,22 @@ struct Panel {
     ULONGLONG fade{},hoverStart{};
     int previousHot=none;
     float progress{},startProgress{},highlight=1;
-    bool closing{};
+    bool closing{},concealed{};
+    ULONGLONG keepUntil{},transition{};
+    float visibility=1,from=1;
+    void conceal(bool hide,bool immediate=false) {
+        if(concealed==hide && !immediate) return;
+        concealed=hide;
+        if(hide) {clearHover();open=closing=false;progress=0;fade=0;}
+        from=visibility;
+        transition=GetTickCount64();
+        if(immediate || !graphite::animations() || !SetTimer(window,7,16,nullptr)) {
+            transition=0;visibility=hide?0.f:1.f;
+        }
+        if(!hide) {layout();ShowWindow(window,SW_SHOWNOACTIVATE);}
+        if(!transition && hide) ShowWindow(window,SW_HIDE);
+        else InvalidateRect(window,nullptr,FALSE);
+    }
     RECT bar{},grid{};
 #ifdef GRAPHITE_TRAY_TEST
     int testDpi{};
@@ -86,7 +102,7 @@ struct Panel {
     Status status;
     std::shared_ptr<DeviceTask> devices;
     ULONGLONG deviceAt{};
-    int visible{},pending=none;
+    int visible{};
     POINT start{};
     bool dragging{};
     int hidden() const {return size()-visible;}
@@ -205,7 +221,7 @@ struct Panel {
         if(!EqualRect(&rect,&old) || !IsWindowVisible(window)) {
             UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
 #ifndef GRAPHITE_TRAY_TEST
-            flags|=SWP_SHOWWINDOW;
+            if(!concealed) flags|=SWP_SHOWWINDOW;
 #endif
             SetWindowPos(window,HWND_TOPMOST,rect.left,rect.top,width,height,flags);
 #ifndef GRAPHITE_TRAY_TEST
@@ -263,7 +279,7 @@ struct Panel {
         if(copy) return BitBlt(copy,0,0,area.right,area.bottom,buffer.memoryDc,0,0,SRCCOPY)!=FALSE;
         POINT zero{};
         SIZE sizePx{area.right,area.bottom};
-        BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+        BLENDFUNCTION blend{AC_SRC_OVER,0,static_cast<BYTE>(visibility*255),AC_SRC_ALPHA};
         return UpdateLayeredWindow(window,buffer.screenDc,nullptr,&sizePx,buffer.memoryDc,&zero,0,&blend,ULW_ALPHA)!=FALSE;
     }
     void tooltip() {
@@ -290,12 +306,7 @@ struct Panel {
         SetTimer(window,5,2800,nullptr);
 #endif
     }
-    void cancelClick() {
-        KillTimer(window,6);
-        pending=none;
-    }
     void click(int key,bool right,bool twice=false) {
-        cancelClick();
         if(key==none) return;
         if(key==expand && right) {
             clearHover();
@@ -311,14 +322,17 @@ struct Panel {
         }
         else if(key==prev || key==next) page=(page+pages(hidden())+(key==prev?-1:1))%pages(hidden());
         else if(key>=0 && !action) {
-            if(uniqueIndex(items,items[key].name)!=key) {unavailable();return;}
+            const bool ambiguous=uniqueIndex(items,items[key].name)!=key;
             action=std::make_shared<Job>();
             action->action=true;
             action->context=right;action->twice=twice;
             action->target=items[key];
-            deadline=GetTickCount64()+2200;
+            action->ambiguous=ambiguous;
+            if(auto it=frames.find(action->target.pid);it!=frames.end()) action->remembered=it->second;
+            action->started=GetTickCount64();
+            deadline=action->started+1600;
             submit(action);
-            SetTimer(window,resultTimer,50,nullptr);
+            SetTimer(window,resultTimer,16,nullptr);
             clearHover();return;
         }
         resetLayout();
@@ -329,7 +343,14 @@ struct Panel {
         KillTimer(window,resultTimer);
         action->cancelled=true;
         auto completed=std::move(action);
-        if(completed->ready && completed->success) return;
+        const bool ok=completed->ready && completed->success;
+        if(!logs.empty()) try {
+            std::ofstream out(logs/L"runtime-windows.log",std::ios::app);
+            out<<"tray action="<<(completed->context?"menu":"open")<<" pid="<<completed->target.pid
+               <<" elapsed_ms="<<GetTickCount64()-completed->started<<" success="<<ok
+               <<" timeout="<<!completed->ready<<" ambiguous="<<completed->ambiguous<<"\n";
+        } catch(...) {}
+        if(ok) return;
 #ifndef GRAPHITE_TRAY_TEST
         RECT rect{};
         POINT pos{};
@@ -369,7 +390,7 @@ struct Panel {
 #endif
         if(status!=old) InvalidateRect(window,nullptr,FALSE);
         // Keep the target under the pointer stable until the gesture ends.
-        if(scan && scan->ready && pending==none && down==none && hot<0) {
+        if(scan && scan->ready && down==none && hot<0) {
             diagnose(*scan,initial);
             initial=false;
             if(scan->success && (!scan->items.empty() || items.empty() || items.front().pid)) {
@@ -391,7 +412,8 @@ struct Panel {
         if(action) action->cancelled=true;
         action.reset();scan.reset();
         items.clear();cells.clear();
-        devices.reset();pending=none;painter={};buffer.reset();deviceAt=0;visible=0;dragging=false;
+        devices.reset();painter={};buffer.reset();deviceAt=0;visible=0;dragging=false;
+        concealed=false;keepUntil=transition=0;visibility=1;
         previousHot=none;fade=hoverStart=0;highlight=1;progress=0;closing=false;
         open=false;page=0;refreshAt=0;down=none;
         window=dock=nullptr;
@@ -451,10 +473,13 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_TIMER:
-        if(w==6) {
-            if(p.pending>=0) p.click(p.pending,false);
-            return 0;
+        if(w==7) {
+            float v=std::min(1.f,(GetTickCount64()-p.transition)/150.f);
+            p.visibility=p.from+((p.concealed?0.f:1.f)-p.from)*(v*(2-v));
+            if(v>=1) {KillTimer(hwnd,7);p.transition=0;if(p.concealed) ShowWindow(hwnd,SW_HIDE);}
+            InvalidateRect(hwnd,nullptr,FALSE);return 0;
         }
+
         if(w==5){KillTimer(hwnd,5);p.clearHover();return 0;}
         if(w==resultTimer) {p.pollAction();return 0;}
         if(w==4) {
@@ -487,13 +512,12 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         return 0;
     case WM_LBUTTONDBLCLK:
         if(p.hit(point)>=0) {
-            if(p.action && p.action->ready) p.pollAction();
-            p.click(p.hit(point),false,true);
+            // First release has already dispatched the default action.
             return 0;
         }
         [[fallthrough]];
     case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:
-        p.cancelClick();p.start=point;p.dragging=false;
+        p.start=point;p.dragging=false;
         p.down=p.hit(point);
         SetCapture(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE);
@@ -515,8 +539,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         }
         if(p.hit(point)==key) {
             if(key>=0 && msg==WM_LBUTTONUP) {
-                p.pending=key;
-                if(!SetTimer(hwnd,6,GetDoubleClickTime(),nullptr)) p.click(key,false);
+                p.click(key,false);
             } else p.click(key,msg==WM_RBUTTONUP);
         }
         return 0;
@@ -565,6 +588,12 @@ bool checkFrames() {
     return true;
 }
 #endif
+void remember(HWND frame,DWORD pid) {
+    if(!pid || GetWindow(frame,GW_OWNER) || (GetWindowLongPtrW(frame,GWL_EXSTYLE)&WS_EX_TOOLWINDOW)) return;
+    if(frames.size()>512) frames.clear();
+    auto& old=frames[pid];
+    if(!IsWindow(old) || !IsWindowVisible(old) || frame==GetForegroundWindow()) old=frame;
+}
 void prepare(const wchar_t* directory) {
     cancelPreparation();
     logs=std::filesystem::path(directory)/L"diagnostics";
@@ -577,20 +606,37 @@ void cancelPreparation() {
     if(warm) warm->cancelled=true;
     warm.reset();
 }
+bool isFullscreen() {return fullscreen();}
+bool corner(POINT p) {
+    return p.x>=GetSystemMetrics(SM_CXSCREEN)-panel.px(84) && p.y>=GetSystemMetrics(SM_CYSCREEN)-panel.px(5);
+}
+void tick(bool smart,bool automatic,bool full) {
+    auto& p=panel;
+    if(!p.window) return;
+    if(full) {if(!p.concealed) p.conceal(true,true);return;}
+    POINT cursor{};GetCursorPos(&cursor);
+    POINT local=cursor;ScreenToClient(p.window,&local);
+    auto now=GetTickCount64();
+    if(corner(cursor) || (!p.concealed && p.contains(local)) || p.down!=none || p.action || p.open)
+        p.keepUntil=now+650;
+    bool overlap=false;
+    HWND fg=GetForegroundWindow();
+    if(smart && fg && !IsIconic(fg) && fg!=GetShellWindow() && fg!=p.dock) {
+        wchar_t cls[80]{};GetClassNameW(fg,cls,80);
+        RECT r{},bar=p.bar,intersect{};
+        MapWindowPoints(p.window,nullptr,reinterpret_cast<POINT*>(&bar),2);
+        overlap=wcscmp(cls,L"WorkerW") && wcscmp(cls,L"Progman") &&
+            GetWindowRect(fg,&r) && IntersectRect(&intersect,&r,&bar);
+    }
+    p.conceal((automatic || overlap) && now>=p.keepUntil);
+}
 void close() {
     if(panel.window) DestroyWindow(panel.window);
 }
 void sync(HWND dock,bool visible,const RECT& dockRect) {
     if(!visible) {close();return;}
 #ifndef GRAPHITE_TRAY_TEST
-    if(fullscreen()) {
-        if(panel.window && IsWindowVisible(panel.window)) {
-            panel.clearHover();
-            panel.open=panel.closing=false;panel.progress=0;panel.fade=0;
-            ShowWindow(panel.window,SW_HIDE);
-        }
-        return;
-    }
+    if(fullscreen()) {if(panel.window && !panel.concealed) panel.conceal(true,true);return;}
 #endif
     if(!panel.window) {
         WNDCLASSW cls{};
