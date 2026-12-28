@@ -58,7 +58,8 @@ struct WorkArea {
         DWORD pid{};
         if(!dock || !GetWindowThreadProcessId(dock,&pid) || pid!=parent) return;
         int code=static_cast<int>(reinterpret_cast<ULONG_PTR>(GetPropW(dock,L"Graphite.Reserve")));
-        auto target=reserved(screen,base,code%4,code/4,MulDiv(63,GetDpiForWindow(dock),96));
+        const int height=static_cast<int>(reinterpret_cast<ULONG_PTR>(GetPropW(dock,L"Graphite.TrayHeight")));
+        auto target=reserved(screen,base,code%4,code/4,MulDiv(std::clamp(height,59,83),GetDpiForWindow(dock),96));
         if(IsRectEmpty(&target) || EqualRect(&now,&target)) return;
         if(publish(target)) {owned=true;last=target;}
     }

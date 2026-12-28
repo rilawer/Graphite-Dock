@@ -13,14 +13,14 @@ int main() {
     for(auto line:{"","ui2 1 4 0","ui1 -1 4 0","ui1 3 2 0","ui1 2 6 1",
                    "ui1 1 -1 0","ui1 1 1 2","ui1 2 1 0 unexpected","ui1 2 1"})
         assert(decode(line)==Choice{});
-    for(int row=0;row<10;++row) {
+    for(int row=0;row<pageCount;++row) {
         const auto page=order[row];
         assert(rowOf(page)==row);
-        assert(next(page,1)==order[(row+1)%10]);
-        assert(next(page,-1)==order[(row+9)%10]);
+        assert(next(page,1)==order[(row+1)%pageCount]);
+        assert(next(page,-1)==order[(row+pageCount-1)%pageCount]);
         for(float scale:{.5f,.65f,.75f,1.f,1.25f,1.5f,1.75f,2.f}) {
             auto px=[scale](int i){return std::lround(scale*i);};
-            assert(px(navY(row)+40)<=px(row==9?610:navY(row+1)));
+            assert(px(navY(row)+40)<=px(row==pageCount-1?610:navY(row+1)));
         }
     }
     assert(bodyX(250)==272 && bodyX(834)==908);

@@ -28,6 +28,20 @@ constexpr Rect place(Rect work,Rect anchor,Side side,int width,int height,int ga
     return {x,y,x+width,y+height};
 }
 
+// The gap is a hover corridor only. It never captures pointer input.
+constexpr bool bridge(Rect icon,Rect cards,int x,int y,int pad) noexcept {
+    if(icon.left>=icon.right || icon.top>=icon.bottom) return false;
+    auto span=[pad](int p,int a,int b){return p>=a-pad && p<=b+pad;};
+    if(cards.bottom<=icon.top || icon.bottom<=cards.top)
+        return span(x,std::min(icon.left,cards.left),std::max(icon.right,cards.right)) &&
+               span(y,std::min(icon.bottom,cards.bottom),std::max(icon.top,cards.top));
+    if(cards.right<=icon.left || icon.right<=cards.left)
+        return span(y,std::min(icon.top,cards.top),std::max(icon.bottom,cards.bottom)) &&
+               span(x,std::min(icon.right,cards.right),std::max(icon.left,cards.left));
+    return false;
+}
+constexpr unsigned switchDelay=360, leaveDelay=460;
+
 template<class Entries>
 int next(const Entries& entries,int from,int direction) noexcept {
     const int n=static_cast<int>(entries.size());

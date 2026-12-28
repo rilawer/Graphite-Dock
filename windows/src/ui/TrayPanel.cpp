@@ -4,6 +4,7 @@
 #include "ui/ContextMenu.h"
 #include "ui/Graphite.h"
 #include "graphics/DockBackBuffer.h"
+#include "graphics/GlassPanel.h"
 #include <windowsx.h>
 #include <fstream>
 #include <cstdint>
@@ -23,6 +24,13 @@ constexpr UINT_PTR hoverTimer=1,leaveTimer=2,resultTimer=3;
 constexpr wchar_t className[]=L"GraphiteDock.TrayPanel";
 struct Cell {int key; RECT rect;};
 std::shared_ptr<Job> warm;
+std::shared_ptr<HICON__> dockIcon;
+constexpr UINT_PTR clickTimer=6;
+bool menuActive{};
+struct MenuScope {
+    MenuScope(){menuActive=true;}
+    ~MenuScope(){menuActive=false;}
+};
 std::map<DWORD,HWND> frames;
 std::filesystem::path logs;
 std::string previous;
@@ -52,17 +60,41 @@ struct Panel {
     float progress{},startProgress{},highlight=1;
     bool closing{},concealed{};
     ULONGLONG keepUntil{},transition{};
-    float visibility=1,from=1;
+    float visibility=1,fadeFrom=1;
+    GlassPanel blurBar,blurGrid;
+    int pending=none;
+    ULONGLONG lastClick{};
+    unsigned long long lastKey{};
+    bool retryDouble{},lastSucceeded{};
+    void cancelClick() {
+        if(pending>=0) KillTimer(window,clickTimer);
+        pending=none;
+    }
+    void backdrop() {
+#ifndef GRAPHITE_TRAY_TEST
+        const bool active=options.blur && options.transparency<100 && !concealed && IsWindowVisible(window);
+        RECT a=bar,b=grid;
+        MapWindowPoints(window,nullptr,reinterpret_cast<POINT*>(&a),2);
+        MapWindowPoints(window,nullptr,reinterpret_cast<POINT*>(&b),2);
+        const int cut=px(2);
+        InflateRect(&a,-cut,-cut);
+        InflateRect(&b,-cut,-cut);
+        const int radius=px(std::max(0,options.radius-2));
+        blurBar.sync(window,a,active,radius);
+        blurGrid.sync(window,b,active && open && !fade,radius);
+#endif
+    }
     void conceal(bool hide,bool immediate=false) {
         if(concealed==hide && !immediate) return;
         concealed=hide;
         if(hide) {clearHover();open=closing=false;progress=0;fade=0;}
-        from=visibility;
+        fadeFrom=visibility;
+        if(hide) {cancelClick();blurBar.hide();blurGrid.hide();}
         transition=GetTickCount64();
-        if(immediate || !graphite::animations() || !SetTimer(window,7,16,nullptr)) {
+        if(immediate || !options.duration || !graphite::animations() || !SetTimer(window,7,16,nullptr)) {
             transition=0;visibility=hide?0.f:1.f;
         }
-        if(!hide) {layout();ShowWindow(window,SW_SHOWNOACTIVATE);}
+        if(!hide) {layout();ShowWindow(window,SW_SHOWNOACTIVATE);backdrop();}
         if(!transition && hide) ShowWindow(window,SW_HIDE);
         else InvalidateRect(window,nullptr,FALSE);
     }
@@ -75,7 +107,7 @@ struct Panel {
         closing=false;
         fade=0;
 #ifndef GRAPHITE_TRAY_TEST
-        if(graphite::animations() && SetTimer(window,4,16,nullptr)) {
+        if(options.duration && graphite::animations() && SetTimer(window,4,16,nullptr)) {
             startProgress=progress;
             fade=GetTickCount64();
             closing=!show;
@@ -90,7 +122,7 @@ struct Panel {
         hot=key;
         highlight=1;
 #ifndef GRAPHITE_TRAY_TEST
-        if(graphite::animations() && SetTimer(window,4,16,nullptr)) {
+        if(options.duration && graphite::animations() && SetTimer(window,4,16,nullptr)) {
             hoverStart=GetTickCount64();
             highlight=0;
         }
@@ -109,6 +141,7 @@ struct Panel {
     using Token=unsigned long long;
     std::map<Token,std::pair<int,int>> order;
     static Token token(const Item& item) {
+        if(item.self) return 0x4752415048495445ULL;
         wchar_t guid[40]{};
         StringFromGUID2(item.guid,guid,40);
         auto key=item.guid!=GUID_NULL?std::wstring(guid):
@@ -125,6 +158,19 @@ struct Panel {
         while(in>>id>>pin>>rank && order.size()<2048)
             if((pin==0 || pin==1) && rank>=0) order[id]={pin,rank};
     }
+    void injectSelf() {
+        if(!dockIcon) return;
+        std::erase_if(items,[](const Item& i){
+            return i.self || i.pid==GetCurrentProcessId() ||
+                   (!i.pid && !_wcsicmp(i.name.c_str(),L"Graphite Dock"));
+        });
+        Item own{};
+        own.name=L"Graphite Dock";own.icon=dockIcon;own.self=true;own.promoted=true;
+        own.pid=GetCurrentProcessId();
+        items.insert(items.begin(),std::move(own));
+    }
+    int stride() const {return px(options.icon+options.spacing);}
+    int gridStep() const {return std::max(px(40),stride());}
     void arrange() {
         auto sortKey=[&](const Item& item){
             auto it=order.find(token(item));
@@ -133,10 +179,11 @@ struct Panel {
         };
         std::stable_sort(items.begin(),items.end(),[&](const Item& a,const Item& b){return sortKey(a)<sortKey(b);});
         visible=0;
-        int limit=std::max(0,(GetSystemMetrics(SM_CXSCREEN)-px(300))/px(34));
+        int limit=std::max(0,(GetSystemMetrics(SM_CXSCREEN)-px(170)-4*px(36))/std::max(1,stride()));
         while(visible<size() && visible<limit && !sortKey(items[visible]).first) ++visible;
     }
     void move(int from,int to,bool pin) {
+        cancelClick();
         auto item=std::move(items[from]);
         items.erase(items.begin()+from);
         if(from<visible) --visible;
@@ -175,28 +222,30 @@ struct Panel {
 #ifdef GRAPHITE_TRAY_TEST
         if(testDpi) dpi=testDpi;
 #endif
-        const int unit=px(36),step=px(40),pad=px(6),gap=px(3),margin=px(9);
+        const int unit=px(36),step=gridStep(),pad=px(6),gap=px(3),margin=px(9);
+        const int buttonHeight=px(options.height)-2*pad;
         bool expanded=open || closing;
         if(!expanded) page=0;
         page=std::clamp(page,0,pages(hidden())-1);
         const int extra=expanded?count(hidden(),page):0;
         const int footer=pages(hidden())>1 && expanded?step:0;
         const int more=std::max(1,(extra+columns-1)/columns)*step+footer;
-        const int slots=visible+3+(status.mic?1:0);
-        const int width=2*(margin+pad)+slots*unit+px(130);
-        const int height=2*(margin+pad)+unit+(expanded?more+px(32):0);
-        const int bottom=height-margin-pad-unit;
+        const int slots=3+(status.mic?1:0);
+        const int barWidth=2*(margin+pad)+slots*unit+visible*stride()+px(130);
+        const int width=expanded?std::max(barWidth,columns*step+px(40)):barWidth;
+        const int height=2*(margin+pad)+buttonHeight+(expanded?more+px(32):0);
+        const int bottom=height-margin-pad-buttonHeight;
         const int left=(width-columns*step)/2;
-        bar={margin,bottom-pad,width-margin,height-margin};
+        bar={margin+width-barWidth,bottom-pad,width-margin,height-margin};
         grid={left-px(10),margin,width-left+px(10),margin+more+px(20)};
         cells.clear();
         auto cell=[&](int key,int x,int y,int span,int h) {
             cells.push_back({key,{x,y,x+span,y+h}});
         };
-        int x=margin+pad;
-        auto button=[&](int key,int span){cell(key,x,bottom,span,unit);x+=span;};
+        int x=bar.left+pad;
+        auto button=[&](int key,int span){cell(key,x,bottom,span,buttonHeight);x+=span;};
         button(expand,unit);
-        for(int i=0;i<visible;++i) button(i,unit);
+        for(int i=0;i<visible;++i) button(i,stride());
         if(status.mic) button(microphone,unit);
         button(language,px(42));
         button(network,unit);
@@ -218,17 +267,19 @@ struct Panel {
         }
         RECT old{};
         GetWindowRect(window,&old);
-        if(!EqualRect(&rect,&old) || (!concealed && !IsWindowVisible(window))) {
+        const bool top=(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
+        if(!EqualRect(&rect,&old) || top!=options.topmost || (!concealed && !IsWindowVisible(window))) {
             UINT flags=SWP_NOACTIVATE|SWP_NOOWNERZORDER;
 #ifndef GRAPHITE_TRAY_TEST
             if(!concealed) flags|=SWP_SHOWWINDOW;
 #endif
-            SetWindowPos(window,HWND_TOPMOST,rect.left,rect.top,width,height,flags);
+            SetWindowPos(window,options.topmost?HWND_TOPMOST:HWND_NOTOPMOST,rect.left,rect.top,width,height,flags);
 #ifndef GRAPHITE_TRAY_TEST
             // A new layered window needs its first alpha surface before it is visible.
             if(paint()) ValidateRect(window,nullptr);
 #endif
         }
+        backdrop();
     }
     void resetLayout() {
         clearHover();
@@ -241,13 +292,21 @@ struct Panel {
         GetClientRect(window,&area);
         if(!buffer.ensure(area.right,area.bottom) || !painter.begin(buffer.memoryDc,area,dpi)) return false;
         auto& g=painter;
-        g.surface(bar,15);
+        const float tint=1.f-options.transparency*.01f;
+        g.opacity=tint;
+        if(tint>0) g.surface(bar,static_cast<float>(options.radius));
+        // Preserve the hit surface when the user asks for an invisible background.
+        g.opacity=1;
+        if(!tint) g.target->FillRectangle(g.box(bar),g.color(0,.004f));
         for(int layer=0;layer<=1;++layer) {
             if(layer) {
                 if(!open && !closing) break;
                 g.opacity=progress;
                 g.target->SetTransform(D2D1::Matrix3x2F::Translation(0,(1-progress)*px(9)));
-                g.surface(grid,18);
+                g.opacity=progress*tint;
+                if(tint>0) g.surface(grid,static_cast<float>(options.radius));
+                g.opacity=progress;
+                if(!tint) g.target->FillRectangle(g.box(grid),g.color(0,.004f));
                 if(hidden()==0) g.text(grid,size()?L"Других значков нет":L"Значки не найдены",13,false,0xd1d1d8);
             }
             for(const auto& c:cells) {
@@ -258,7 +317,9 @@ struct Panel {
                 if(alpha>0) g.highlight(r,alpha,c.key==down);
                 if(c.key>=0) {
                     const auto& item=items[c.key];
-                    if(!g.icon(r,item.icon.get(),px(16))) g.text(r,item.name.substr(0,1),14,true);
+                    if(dragging && c.key==down) g.opacity*=.38f;
+                    if(!g.icon(r,item.icon.get(),px(options.icon))) g.text(r,item.name.substr(0,1),14,true);
+                    g.opacity=layer?progress:1.f;
                 } else if(c.key==calendar) {
                     int mid=(r.top+r.bottom)/2;
                     g.text({r.left,r.top,r.right,mid},status.time,14,true);
@@ -269,11 +330,20 @@ struct Panel {
                 else {
                     g.symbol(r,c.key,status,c.key==prev?-1.5708f:c.key==next?1.5708f:progress*3.141593f);
                     if(c.key==prev) {
-                        r.left=r.right;r.right+=3*px(40);
+                        r.left=r.right;r.right+=3*gridStep();
                         g.text(r,std::to_wstring(page+1)+L" / "+std::to_wstring(pages(hidden())),12,false,0xcccdd5);
                     }
                 }
             }
+        }
+        if(dragging && down>=0 && down<size()) {
+            g.target->SetTransform(D2D1::Matrix3x2F::Identity());
+            g.opacity=.95f;
+            POINT cursor{};GetCursorPos(&cursor);ScreenToClient(window,&cursor);
+            int half=px((options.icon+8)/2);
+            RECT ghost{cursor.x-half,cursor.y-half,cursor.x+half,cursor.y+half};
+            g.surface(ghost,8);
+            g.icon(ghost,items[down].icon.get(),px(options.icon));
         }
         if(!g.finish()) return false;
         if(copy) return BitBlt(copy,0,0,area.right,area.bottom,buffer.memoryDc,0,0,SRCCOPY)!=FALSE;
@@ -311,6 +381,7 @@ struct Panel {
         if(key==expand && right) {
             clearHover();
             RECT r{};GetWindowRect(window,&r);
+            MenuScope scope;
             if(TrackDarkDockMenu(dock,{r,popup::Side::Above},{{1,L"Показать трей Windows"}},L"Graphite Dock")==1)
                 fallback();
             return;
@@ -321,7 +392,13 @@ struct Panel {
             if(open) SetTimer(window,leaveTimer,50,nullptr);
         }
         else if(key==prev || key==next) page=(page+pages(hidden())+(key==prev?-1:1))%pages(hidden());
-        else if(key>=0 && !action) {
+        else if(key>=0 && key<size() && items[key].self) {
+            clearHover();keepUntil=GetTickCount64()+900;
+            if(open) {animate(false);resetLayout();}
+            PostMessageW(dock,right?requestMenu:requestSettings,0,0);
+            return;
+        }
+        else if(key>=0 && key<size() && !action) {
             const bool ambiguous=uniqueIndex(items,items[key].name)!=key;
             action=std::make_shared<Job>();
             action->action=true;
@@ -337,6 +414,26 @@ struct Panel {
         }
         resetLayout();
     }
+    void left(int key,bool twice) {
+        if(key<0 || key>=size()) return;
+        const auto now=GetTickCount64();
+        const auto id=token(items[key]);
+        twice=twice && lastKey==id && now-lastClick<=GetDoubleClickTime()+100ULL;
+        if(twice && pending==key) {cancelClick();click(key,false,true);return;}
+        if(twice) {
+            if(action && token(action->target)==id && !action->context) retryDouble=true;
+            else if(!lastSucceeded && !items[key].self) click(key,false,true);
+            return;
+        }
+        cancelClick();
+        lastKey=id;lastClick=now;lastSucceeded=false;
+        // A known frame can open immediately. For accessibility-only icons wait
+        // for the system's double-click interval so Invoke is never sent twice.
+        if(!items[key].self && !items[key].pid && SetTimer(window,clickTimer,GetDoubleClickTime(),nullptr)) {
+            pending=key;return;
+        }
+        click(key,false);
+    }
     void pollAction() {
         if(!action) return;
         if(!action->ready && GetTickCount64()<deadline) return;
@@ -348,9 +445,19 @@ struct Panel {
             std::ofstream out(logs/L"runtime-windows.log",std::ios::app);
             out<<"tray action="<<(completed->context?"menu":"open")<<" pid="<<completed->target.pid
                <<" elapsed_ms="<<GetTickCount64()-completed->started<<" success="<<ok
-               <<" timeout="<<!completed->ready<<" ambiguous="<<completed->ambiguous<<"\n";
+               <<" method="<<(completed->ready?completed->method:"timeout")
+               <<" double="<<completed->twice<<" timeout="<<!completed->ready<<" ambiguous="<<completed->ambiguous<<"\n";
         } catch(...) {}
-        if(ok) return;
+        if(!completed->context) {
+            lastSucceeded=ok;
+            const bool retry=std::exchange(retryDouble,false);
+            if(!ok && retry && !completed->twice) {
+                for(int i=0;i<size();++i) if(token(items[i])==token(completed->target)) {
+                    click(i,false,true);return;
+                }
+            }
+        }
+        if(ok) {keepUntil=GetTickCount64()+750;return;}
 #ifndef GRAPHITE_TRAY_TEST
         RECT rect{};
         POINT pos{};
@@ -358,6 +465,7 @@ struct Panel {
         GetCursorPos(&pos);
         if(completed->context && PtInRect(&rect,pos)) {
             auto id=token(completed->target);
+            MenuScope scope;
             auto choice=TrackDarkDockMenu(dock,{rect,popup::Side::Above},
                 {{1,L"Открыть окно"},{2,L"Переместить значок"},{3,L"Показать трей Windows"}},
                 completed->target.name,completed->target.icon.get());
@@ -375,11 +483,12 @@ struct Panel {
     }
     void update() {
         pollAction();
+        if(!window) return;
         auto now=GetTickCount64();
         auto old=status;
         status.read();
 #ifndef GRAPHITE_TRAY_TEST
-        if(devices && devices->ready && down==none && hot==none) {
+        if(devices && devices->ready && down==none && hot==none && pending<0 && !open) {
             status.mic=devices->data.mic;
             status.online=devices->data.online;
             status.volume=devices->data.volume;
@@ -390,12 +499,31 @@ struct Panel {
 #endif
         if(status!=old) InvalidateRect(window,nullptr,FALSE);
         // Keep the target under the pointer stable until the gesture ends.
-        if(scan && scan->ready && down==none && hot<0) {
+        if(scan && scan->ready && down==none && hot==none && pending<0 && !action && !menuActive) {
             diagnose(*scan,initial);
             initial=false;
-            if(scan->success && (!scan->items.empty() || items.empty() || items.front().pid)) {
-                painter.images.clear();items=std::move(scan->items);arrange();
-                resetLayout();
+            if(scan->success) {
+                auto oldItems=std::move(items);
+                items=std::move(scan->items);
+                injectSelf();arrange();
+                bool changed=items.size()!=oldItems.size();
+                for(int i=0;i<size();++i) {
+                    auto& item=items[i];
+                    auto it=std::find_if(oldItems.begin(),oldItems.end(),[&](const Item& oldItem){
+                        return oldItem.pid==item.pid && oldItem.id==item.id && oldItem.owner==item.owner &&
+                            oldItem.guid==item.guid && oldItem.self==item.self && oldItem.image==item.image;
+                    });
+                    if(it!=oldItems.end() && item.fingerprint && item.fingerprint==it->fingerprint)
+                        item.icon=it->icon;
+                    if(!changed) {
+                        auto& before=oldItems[i];
+                        changed=before.icon!=item.icon || before.name!=item.name || before.promoted!=item.promoted;
+                    }
+                }
+                std::erase_if(painter.images,[&](const auto& entry){
+                    return std::none_of(items.begin(),items.end(),[&](const Item& i){return i.icon.get()==entry.first;});
+                });
+                if(changed) resetLayout();
             }
             scan.reset();
         }
@@ -407,6 +535,8 @@ struct Panel {
         layout();
     }
     void release() {
+        cancelClick();lastClick=lastKey=0;retryDouble=lastSucceeded=false;
+        blurBar.destroy();blurGrid.destroy();
         clearHover();
         if(scan) scan->cancelled=true;
         if(action) action->cancelled=true;
@@ -456,7 +586,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};
         TrackMouseEvent(&track);
         if(p.down>=0 && (w&MK_LBUTTON) && (abs(point.x-p.start.x)>p.px(5) || abs(point.y-p.start.y)>p.px(5))) {
-            p.dragging=true;
+            p.dragging=true;InvalidateRect(hwnd,nullptr,FALSE);
             SetCursor(LoadCursorW(nullptr,IDC_SIZEALL));
         }
         int hit=p.hit(point);
@@ -473,9 +603,14 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_TIMER:
+        if(w==clickTimer) {
+            const int key=p.pending;
+            p.cancelClick();if(key>=0) p.click(key,false);
+            return 0;
+        }
         if(w==7) {
-            float v=std::min(1.f,(GetTickCount64()-p.transition)/150.f);
-            p.visibility=p.from+((p.concealed?0.f:1.f)-p.from)*(v*(2-v));
+            float v=std::min(1.f,(GetTickCount64()-p.transition)/float(std::max(1,options.duration)));
+            p.visibility=p.fadeFrom+((p.concealed?0.f:1.f)-p.fadeFrom)*(v*(2-v));
             if(v>=1) {KillTimer(hwnd,7);p.transition=0;if(p.concealed) ShowWindow(hwnd,SW_HIDE);}
             InvalidateRect(hwnd,nullptr,FALSE);return 0;
         }
@@ -485,11 +620,11 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         if(w==4) {
             auto now=GetTickCount64();
             if(p.fade) {
-                float t=std::min(1.f,(now-p.fade)/165.f);
+                float t=std::min(1.f,(now-p.fade)/float(std::max(1,options.duration)));
                 p.progress=p.startProgress+((p.open?1.f:0.f)-p.startProgress)*(1-(1-t)*(1-t)*(1-t));
                 if(t>=1) {
                     p.fade=0;
-                    if(p.closing) {p.closing=false;p.layout();}
+                    if(p.closing) {p.closing=false;p.layout();} else p.backdrop();
                 }
             }
             if(p.hoverStart) {
@@ -503,7 +638,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         if(w==leaveTimer && p.open) {
             POINT pos{};
             GetCursorPos(&pos); ScreenToClient(hwnd,&pos);
-            if(p.contains(pos) || !((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000))
+            if(menuActive || p.action || p.pending>=0 || p.contains(pos) || !((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000))
                 return 0;
         }
         KillTimer(hwnd,w);
@@ -512,18 +647,18 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         return 0;
     case WM_LBUTTONDBLCLK:
         if(p.hit(point)>=0) {
-            // First release has already dispatched the default action.
+            p.left(p.hit(point),true);
             return 0;
         }
         [[fallthrough]];
     case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:
-        p.start=point;p.dragging=false;
+        p.cancelClick();p.start=point;p.dragging=false;
         p.down=p.hit(point);
         SetCapture(hwnd);
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_CAPTURECHANGED:
-        p.down=none;
+        p.down=none;p.dragging=false;
         InvalidateRect(hwnd,nullptr,FALSE);
         return 0;
     case WM_LBUTTONUP:case WM_RBUTTONUP: {
@@ -533,13 +668,13 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         if(GetCapture()==hwnd) ReleaseCapture();
         if(drag && key>=0) {
             int target=p.hit(point);
-            if(target>=0 || target==expand || (target==none && p.open))
+            if(target>=0 || target==expand || (target==none && p.open && PtInRect(&p.grid,point)))
                 p.move(key,target,target>=0?target<p.visible:target==expand?key>=p.visible:false);
             return 0;
         }
         if(p.hit(point)==key) {
             if(key>=0 && msg==WM_LBUTTONUP) {
-                p.click(key,false);
+                p.left(key,false);
             } else p.click(key,msg==WM_RBUTTONUP);
         }
         return 0;
@@ -610,25 +745,36 @@ bool isFullscreen() {return fullscreen();}
 bool corner(POINT p) {
     return p.x>=GetSystemMetrics(SM_CXSCREEN)-panel.px(84) && p.y>=GetSystemMetrics(SM_CYSCREEN)-panel.px(5);
 }
-void tick(bool smart,bool automatic,bool full) {
+void setIcon(HICON source) {
+    dockIcon.reset();
+    if(source) dockIcon.reset(CopyIcon(source),DestroyIcon);
+    if(panel.window) {
+        panel.cancelClick();panel.painter.images.clear();
+        panel.injectSelf();panel.arrange();panel.resetLayout();
+    }
+}
+void refresh() {
+    if(panel.scan) panel.scan->cancelled=true;
+    panel.scan.reset();panel.refreshAt=0;panel.deviceAt=0;
+}
+void configure(Options next) {
+    if(!next.valid()) return;
+    options=next;
+    if(!panel.window) return;
+    panel.cancelClick();panel.painter.images.clear();
+    panel.arrange();panel.resetLayout();
+    if(!options.automatic && !fullscreen()) panel.conceal(false);
+}
+void tick(bool full,bool menu) {
     auto& p=panel;
     if(!p.window) return;
     if(full) {if(!p.concealed) p.conceal(true,true);return;}
     POINT cursor{};GetCursorPos(&cursor);
     POINT local=cursor;ScreenToClient(p.window,&local);
     auto now=GetTickCount64();
-    if(corner(cursor) || (!p.concealed && p.contains(local)) || p.down!=none || p.action || p.open)
+    if(corner(cursor) || (!p.concealed && p.contains(local)) || p.down!=none || p.action || p.open || p.pending>=0 || menu || menuActive)
         p.keepUntil=now+650;
-    bool overlap=false;
-    HWND fg=GetForegroundWindow();
-    if(smart && fg && !IsIconic(fg) && fg!=GetShellWindow() && fg!=p.dock) {
-        wchar_t cls[80]{};GetClassNameW(fg,cls,80);
-        RECT r{},bar=p.bar,intersect{};
-        MapWindowPoints(p.window,nullptr,reinterpret_cast<POINT*>(&bar),2);
-        overlap=wcscmp(cls,L"WorkerW") && wcscmp(cls,L"Progman") &&
-            GetWindowRect(fg,&r) && IntersectRect(&intersect,&r,&bar);
-    }
-    p.conceal((automatic || overlap) && now>=p.keepUntil);
+    p.conceal(options.automatic && now>=p.keepUntil);
 }
 void close() {
     if(panel.window) DestroyWindow(panel.window);
@@ -646,11 +792,11 @@ void sync(HWND dock,bool visible,const RECT& dockRect) {
         cls.hInstance=GetModuleHandleW(nullptr);
         if(!RegisterClassW(&cls) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
         panel.dock=dock;
-        panel.window=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE,
+        panel.window=CreateWindowExW(WS_EX_LAYERED|WS_EX_TOOLWINDOW|(options.topmost?WS_EX_TOPMOST:0)|WS_EX_NOACTIVATE,
             className,L"Graphite Dock · Трей",WS_POPUP,0,0,0,0,nullptr,nullptr,cls.hInstance,nullptr);
         if(!panel.window) return;
 
-        panel.readOrder();panel.initial=bool(warm);
+        panel.readOrder();panel.injectSelf();panel.arrange();panel.initial=bool(warm);
         if(warm) {
             panel.scan=std::move(warm);
             panel.refreshAt=GetTickCount64()+6000;

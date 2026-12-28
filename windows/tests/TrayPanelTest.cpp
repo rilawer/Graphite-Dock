@@ -7,7 +7,7 @@
 
 namespace {
 int count=29,actions=0;
-bool right=false,succeed=true;
+bool right=false,succeed=true,twice=false,accessibleOnly=false;
 std::wstring last;
 }
 namespace tray {
@@ -16,7 +16,7 @@ bool checkFrames();
 void submit(const std::shared_ptr<Job>& job) {
     if(job->action) {
         ++actions;
-        right=job->context;
+        right=job->context;twice=job->twice;
         last=job->target.name;
         job->success=succeed;
     } else {
@@ -24,6 +24,7 @@ void submit(const std::shared_ptr<Job>& job) {
             Item entry;
             entry.promoted=count>3 && i==0;
             entry.name=std::to_wstring(i);
+            entry.pid=accessibleOnly?0:100+i;
             entry.icon.reset(CopyIcon(LoadIconW(nullptr,i%3==0?IDI_APPLICATION:i%3==1?IDI_INFORMATION:IDI_WARNING)),DestroyIcon);
             job->items.push_back(std::move(entry));
         }
@@ -115,6 +116,42 @@ int main() {
     for(count=0;count<=3;++count) exercise(owner);
     count=9;exercise(owner);
     count=29;exercise(owner);
+    // Accessibility-only buttons take one default action for a double click.
+    accessibleOnly=true;
+    tray::sync(owner,true,{});tray::sync(owner,true,{});
+    auto window=FindWindowW(L"GraphiteDock.TrayPanel",nullptr);
+    auto px=[&](int n){return MulDiv(n,GetDpiForWindow(window),96);};
+    auto icon=MAKELPARAM(px(69),px(33));
+    auto press=[&](UINT first,UINT lastMessage) {
+        SendMessageW(window,first,MK_LBUTTON,icon);
+        SendMessageW(window,lastMessage,0,icon);
+    };
+    int before=actions;
+    press(WM_LBUTTONDOWN,WM_LBUTTONUP);
+    assert(actions==before);
+    press(WM_LBUTTONDBLCLK,WM_LBUTTONUP);
+    tray::sync(owner,true,{});
+    assert(actions==before+1 && twice && !right);
+    press(WM_LBUTTONDOWN,WM_LBUTTONUP);
+    SendMessageW(window,WM_TIMER,6,0);
+    tray::sync(owner,true,{});
+    assert(actions==before+2 && !twice);
+    tray::close();
+    accessibleOnly=false;
+    tray::setIcon(LoadIconW(nullptr,IDI_APPLICATION));
+    count=0;tray::sync(owner,true,{});tray::sync(owner,true,{});
+    window=FindWindowW(L"GraphiteDock.TrayPanel",nullptr);
+    assert(window && (GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TOPMOST));
+    MSG cmd{};
+    press(WM_LBUTTONDOWN,WM_LBUTTONUP);
+    assert(PeekMessageW(&cmd,owner,tray::requestSettings,tray::requestSettings,PM_REMOVE));
+    press(WM_RBUTTONDOWN,WM_RBUTTONUP);
+    assert(PeekMessageW(&cmd,owner,tray::requestMenu,tray::requestMenu,PM_REMOVE));
+    assert(actions==before+2);
+    tray::configure({32,20,68,100,22,0,false,false,true});
+    assert(!(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TOPMOST));
+    tray::configure({});tray::setIcon(nullptr);tray::close();
+    count=29;
     auto self=GetCurrentProcess();
     GdiFlush();
     auto gdi=GetGuiResources(self,GR_GDIOBJECTS),user=GetGuiResources(self,GR_USEROBJECTS);

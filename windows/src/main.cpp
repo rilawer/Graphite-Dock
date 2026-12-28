@@ -196,7 +196,7 @@ static float g_travelMs{380.f};
 static ULONGLONG g_lastDockPointerAt{};
 static bool g_dockVisibilityAnimating{};
 
-static constexpr ULONGLONG kWindowPreviewCloseDelayMs = 240;
+static RECT g_previewAnchor{};
 
 struct WindowPreviewCard {
     HWND sourceWindow{};
@@ -348,6 +348,7 @@ static constexpr wchar_t kSingleInstanceMutexName[] = L"Local\\GraphiteDock.Wind
 static NOTIFYICONDATAW g_trayNotifyData{};
 static HICON g_trayIcon{};
 static bool g_trayIconAdded{};
+static bool g_restartRequested{};
 static bool g_trayDockManuallyHidden{};
 
 static HWND g_settingsHwnd{};
@@ -359,7 +360,7 @@ static constexpr wchar_t kSettingsWindowClass[] = L"GraphiteDockSettingsCenter";
 
 enum SettingsPage : int { SettingsAppearance = 0, SettingsBehavior = 1,
                            SettingsAnimations = 2, SettingsMusic = 3,
-                           SettingsGeneral = 4, SettingsPanel, SettingsMarkers, SettingsDivider, SettingsProfiles, SettingsInterface, SettingsPageCount };
+                           SettingsGeneral = 4, SettingsPanel, SettingsMarkers, SettingsDivider, SettingsProfiles, SettingsInterface, SettingsTray, SettingsPageCount };
 
 enum SettingsControlId : int {
     SettingsThemeComboId = 5101,
@@ -427,6 +428,7 @@ struct SettingsCenterControls {
     HWND jellyInertiaValue{};
     HWND musicApp{};
     std::vector<std::wstring> musicKeys;
+    HWND traySliders[6]{},trayValues[6]{},trayBlur{},trayTop{},trayAuto{};
     HWND autoStartCheck{}, replaceCheck{};
     HWND status{};
     std::vector<HWND> pageControls[SettingsPageCount];
@@ -1860,6 +1862,7 @@ static void BuildWindowPreview(DockItem& item) {
     }
 
     g_previewItemId = item.id;
+    g_previewAnchor = anchorRect;
     g_previewCards.reserve(previewWindows.size());
     for (std::size_t i = 0; i < previewWindows.size(); ++i) {
         const int row = static_cast<int>(i / static_cast<std::size_t>(columns));
@@ -2105,6 +2108,18 @@ static std::wstring AppCaption(const DockItem& item) {
     return name.empty()?L"Приложение":name;
 }
 
+static bool InPreviewCorridor(POINT cursor,const RECT& cards) {
+    auto item=std::find_if(g_items.begin(),g_items.end(),[](const DockItem& i){return i.id==g_previewItemId;});
+    if(item==g_items.end() || item->removing) return false;
+    RECT anchor=item->hit;
+    MapWindowPoints(g_hwnd,nullptr,reinterpret_cast<POINT*>(&anchor),2);
+    auto inside=[&](const RECT& a) {
+        return popup::bridge({a.left,a.top,a.right,a.bottom},
+            {cards.left,cards.top,cards.right,cards.bottom},cursor.x,cursor.y,ScalePx(5.f));
+    };
+    return inside(anchor) || inside(g_previewAnchor);
+}
+
 static void UpdateWindowPreviewTracking(HWND dockWindow) {
     // Context menus and Settings Center are interactive overlays. Never create
     // a thumbnail popup over them; close any preview that was already visible.
@@ -2132,7 +2147,11 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
     // The preview popup overlaps the dock's expanded transparent drawing
     // bounds. Treat it as its own hover surface before hit-testing the dock
     // underneath, otherwise a card can accidentally change the hover target.
-    if (overPreview) {
+    if (overPreview || (g_previewHwnd && (GetCapture()==g_previewHwnd ||
+                       (!IsRectEmpty(&previewRect) && InPreviewCorridor(cursor,previewRect))))) {
+        // A brief trip over another icon must not mature into a switch in the gap.
+        g_hoveredPreviewItemId=g_previewItemId;
+        g_hoverStartedAt=now-400;
         g_previewCloseStartedAt = 0;
         return;
     }
@@ -2151,6 +2170,8 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
             g_hoverStartedAt=now;
             g_previewCloseStartedAt=0;
         }
+        if(g_previewHwnd && g_previewItemId!=item.id && now-g_hoverStartedAt<popup::switchDelay)
+            return;
         const auto action=popup::hover(now-g_hoverStartedAt,item.running && !item.windows.empty(),
                                        item.removing || !item.closingWindows.empty());
         if(action==popup::Hover::Preview) {
@@ -2172,7 +2193,7 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
 
     if (g_previewHwnd) {
         if (g_previewCloseStartedAt == 0) g_previewCloseStartedAt = now;
-        if (now - g_previewCloseStartedAt >= kWindowPreviewCloseDelayMs) {
+        if (now - g_previewCloseStartedAt >= popup::leaveDelay) {
             HideWindowPreview();
             if (!overDock) {
                 g_hoveredPreviewItemId = 0;
@@ -2280,6 +2301,7 @@ static DarkDockMenuEntry PageChoices() {
         {menuPage+SettingsBehavior,L"Поведение",true,false,L"\uE7C4"},
         {menuPage+SettingsAnimations,L"Анимации",true,false,L"\uE768"},
         {menuPage+SettingsMusic,L"Музыка",true,false,L"\uE8D6"},
+        {menuPage+SettingsTray,L"Трей",true,false,L"\uE7F4"},
         {menuPage+SettingsProfiles,L"Профили",true,false,L"\uE8B7"},
         {menuPage+SettingsInterface,L"Интерфейс",true,false,L"\uE706"}
     }};
@@ -4303,8 +4325,9 @@ static void LayoutWindow() {
     if(g_taskbarHidden) work=bounds;
     if(g_taskbarHidden && g_behavior.mode==DockDisplayMode::Reserve) {
         const int edge=g_behavior.edge==DockEdge::Top?1:g_behavior.edge==DockEdge::Left?2:g_behavior.edge==DockEdge::Right?3:0;
+        SetPropW(g_hwnd,L"Graphite.TrayHeight",reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(tray::options.height+15)));
         SetPropW(g_hwnd,L"Graphite.Reserve",reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(4*(panelBaseThickness+margin)+edge)));
-    } else RemovePropW(g_hwnd,L"Graphite.Reserve");
+    } else {RemovePropW(g_hwnd,L"Graphite.Reserve");RemovePropW(g_hwnd,L"Graphite.TrayHeight");}
     const int workWidth = work.right - work.left;
     const int workHeight = work.bottom - work.top;
     int x = 0;
@@ -4533,7 +4556,9 @@ static void UpdateDockHoverStateFromPhysicalCursor(HWND hwnd) {
 static bool IsPointerOverPreview(const POINT& point) {
     RECT previewRect{};
     return g_previewHwnd && IsWindow(g_previewHwnd) && GetWindowRect(g_previewHwnd, &previewRect) &&
-           PointInRect(previewRect, point);
+           (PointInRect(previewRect, point) || InPreviewCorridor(point,previewRect) ||
+            GetCapture()==g_previewHwnd || (g_previewCloseStartedAt &&
+            GetTickCount64()-g_previewCloseStartedAt<popup::leaveDelay));
 }
 
 struct StartMenuWindowProbe {
@@ -4669,7 +4694,7 @@ static void UpdateDockBehavior(HWND hwnd) {
 
     if(g_taskbarHidden) {
         const bool full=tray::isFullscreen();
-        tray::tick(DisplayMode()==DockDisplayMode::HideOnOverlap,DisplayMode()==DockDisplayMode::AutoHide,full);
+        tray::tick(full,g_dockContextMenuOpen);
         if(full && !g_dragging) {SetDockVisibilityTarget(true,hwnd);return;}
     }
     // Do not move the dock while one of its own menus/settings is being used.
@@ -4839,6 +4864,13 @@ static int GetEditInteger(HWND edit, int fallback, int minimum, int maximum) {
 }
 
 static void UpdateSettingsSliderLabels() {
+    for(int i=0;i<6;++i) {
+        const auto& c=g_settingsControls;
+        if(!c.trayValues[i]) continue;
+        auto value=SendMessageW(c.traySliders[i],TBM_GETPOS,0,0);
+        auto label=std::to_wstring(value)+(i==3?L"%":i==5?L" мс":L" пкс");
+        SetWindowTextW(c.trayValues[i],label.c_str());
+    }
     if (g_settingsControls.opacityTrack && g_settingsControls.opacityValue) {
         const int value = static_cast<int>(SendMessageW(g_settingsControls.opacityTrack, TBM_GETPOS, 0, 0));
         const std::wstring text = std::to_wstring(value) + L"%";
@@ -5092,6 +5124,19 @@ static void CreateSettingsCenterControls(HWND hwnd) {
     CreateSettingsLabel(hwnd,SettingsMusic,L"Левый клик по значку открывает приложение как обычно.",250,391,584);
     CreateSettingsLabel(hwnd,SettingsMusic,L"Чтобы значок остался после закрытия, закрепите его в доке.",250,433,584);
 
+    const auto& opt=tray::options;
+    const struct { const wchar_t* name; int low,high,value; } fields[]={
+        {L"Размер значков",16,32,opt.icon},{L"Интервал значков",8,20,opt.spacing},
+        {L"Высота панели",44,68,opt.height},{L"Прозрачность фона",0,100,opt.transparency},
+        {L"Скругление",0,22,opt.radius},{L"Анимация",0,400,opt.duration}};
+    for(int i=0;i<6;++i) {
+        const auto& f=fields[i];
+        c.traySliders[i]=slider(SettingsTray,115+42*i,f.name,5600+i*2,f.low,f.high,f.value,c.trayValues[i]);
+    }
+    c.trayBlur=toggle(SettingsTray,367,L"Размывать фон",5620,opt.blur);
+    c.trayTop=toggle(SettingsTray,409,L"Поверх обычных окон",5621,opt.topmost);
+    c.trayAuto=toggle(SettingsTray,451,L"Автоскрытие трея · показать в правом нижнем углу",5622,opt.automatic);
+
     c.autoStartCheck=toggle(SettingsGeneral,127,L"Запускать вместе с Windows",SettingsAutoStartId,IsAutoStartEnabled());
     CreateSettingsLabel(hwnd,SettingsGeneral,L"Папка настроек",250,194,584);
     CreateSettingsLabel(hwnd,SettingsGeneral,g_configRoot.c_str(),250,228,584);
@@ -5234,7 +5279,12 @@ static bool ApplySettingsCenter(HWND owner) {
 
     const auto selectedPlayer=SelectedPlayerKey();
     if(!SavePlayer(owner,selectedPlayer,selectedPlayer==g_musicKey?g_musicSource:L"")) return false;
-    if (!WriteSettingsFileAtomically(ConfigFile(L"interface.txt"),prefs::encode(settingsui::choice)) ||
+    const auto& tc=g_settingsControls;
+    auto readTray=[&](int i){return static_cast<int>(SendMessageW(tc.traySliders[i],TBM_GETPOS,0,0));};
+    const tray::Options trayOptions{readTray(0),readTray(1),readTray(2),readTray(3),readTray(4),readTray(5),
+        settingsui::checked(tc.trayBlur),settingsui::checked(tc.trayTop),settingsui::checked(tc.trayAuto)};
+    if (!trayOptions.valid() || !WriteSettingsFileAtomically(ConfigFile(L"tray.txt"),tray::encode(trayOptions)) ||
+        !WriteSettingsFileAtomically(ConfigFile(L"interface.txt"),prefs::encode(settingsui::choice)) ||
         !WriteSettingsFileAtomically(ConfigFile(L"appearance.graphitestyle"),StyleData(selectedTheme,selectedIconTheme)) ||
         !WriteSettingsFileAtomically(ConfigFile(L"theme.txt"), WideToUtf8(selectedTheme + L"\r\n")) ||
         !WriteSettingsFileAtomically(ConfigFile(L"behavior.txt"), behaviorText) ||
@@ -5259,6 +5309,7 @@ static bool ApplySettingsCenter(HWND owner) {
 
     if(g_settingsControls.replaceCheck &&
        !ApplyTaskbarMode(owner,settingsui::checked(g_settingsControls.replaceCheck))) return false;
+    tray::configure(trayOptions);
     graphite::saved=settingsui::choice;
     g_behavior = candidate;
     SetBehaviorPeriod(g_hwnd, 90);
@@ -5690,6 +5741,7 @@ enum TrayMenuCommand : UINT {
     TrayMenuSettings = 7101,
     TrayMenuShowDock = 7102,
     TrayMenuHideDock = 7103,
+    TrayMenuRestart = 7105,
     TrayMenuExit = 7104
 };
 
@@ -5717,6 +5769,7 @@ static bool AddTrayIcon(HWND hwnd) {
     }
     if (!g_trayIcon) return false;
 
+    tray::setIcon(g_trayIcon);
     g_trayNotifyData = NOTIFYICONDATAW{};
     g_trayNotifyData.cbSize = sizeof(g_trayNotifyData);
     g_trayNotifyData.hWnd = hwnd;
@@ -5741,6 +5794,7 @@ static void RemoveTrayIcon() noexcept {
         DestroyIcon(g_trayIcon);
         g_trayIcon = nullptr;
     }
+    tray::setIcon(g_trayIcon);
     g_trayNotifyData = NOTIFYICONDATAW{};
 }
 
@@ -5796,6 +5850,7 @@ static void ShowTrayContextMenu(HWND hwnd) {
          g_trayDockManuallyHidden?L"Показать док":L"Скрыть док",true,false,
          g_trayDockManuallyHidden?L"\uE7B3":L"\uED1A"},
         {0,L"",false,true},
+        {TrayMenuRestart,L"Перезапустить",true,false,L"\uE72C"},
         {TrayMenuExit,L"Выход",true,false,L"\uE7E8",{},true}
     };
     if(taskbar::enabled()) entries.insert(entries.begin()+1,NativeTrayEntry());
@@ -5819,6 +5874,9 @@ static void ShowTrayContextMenu(HWND hwnd) {
     case TrayMenuHideDock:
         SetDockVisibleFromTray(hwnd, false);
         break;
+    case TrayMenuRestart:
+        g_restartRequested=true;
+        [[fallthrough]];
     case TrayMenuExit:
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
         break;
@@ -5842,6 +5900,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
     if (g_taskbarCreatedMessage != 0 && message == g_taskbarCreatedMessage) {
         // Explorer recreates the notification area after a shell restart.
         g_trayIconAdded = false;
+        tray::refresh();
         if (!AddTrayIcon(hwnd)) SetTimer(hwnd, kShellRecoveryTimerId, 1500, nullptr);
         if (!g_trayDockManuallyHidden) {
             LayoutWindow();
@@ -5854,6 +5913,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
     switch (message) {
     case WM_HOTKEY:
         if(wParam==taskbar::toggleKey) ToggleNativeTray();
+        return 0;
+    case tray::requestMenu:
+        ShowTrayContextMenu(hwnd);
+        return 0;
+    case tray::requestSettings:
+        ShowSettingsCenter(hwnd);
         return 0;
     case tray::requestNative:
         if(taskbar::hidden()) ToggleNativeTray();
@@ -6023,6 +6088,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND ||
             wParam == PBT_APMRESUMECRITICAL) {
             HideWindowPreview();
+            tray::refresh();
             SetTimer(hwnd, kShellRecoveryTimerId, 900, nullptr);
             return TRUE;
         }
@@ -6469,6 +6535,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     g_dpiScale = static_cast<float>(GetDpiForSystem()) / 96.0f;
     if (g_dpiScale <= 0.0f) g_dpiScale = 1.0f;
     InitializeConfig(g_resourceRoot, g_configRoot, g_userIconThemesRoot);
+    const auto trayConfig=ReadUtf8Lines(ConfigFile(L"tray.txt"));
+    if(!trayConfig.empty()) tray::configure(tray::decode(WideToUtf8(trayConfig.front())));
     const auto uiConfig=ReadUtf8Lines(ConfigFile(L"interface.txt"));
     if(!uiConfig.empty()) graphite::saved=prefs::decode(WideToUtf8(uiConfig.front()));
     ReadStyleFile(ConfigFile(L"appearance.graphitestyle"),g_style);
@@ -6634,6 +6702,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     while (PeekMessageW(&pendingRuntimeIconMessage, nullptr,
                         kRuntimeIconReadyMessage, kRuntimeIconReadyMessage, PM_REMOVE)) {
         DestroyRuntimeIconResult(reinterpret_cast<RuntimeIconResult*>(pendingRuntimeIconMessage.lParam));
+    }
+    if(g_restartRequested) {
+        const auto path=CurrentExecutablePath();
+        ReleaseMutex(singleInstance.handle);
+        CloseHandle(singleInstance.handle);
+        singleInstance.handle=nullptr;
+        singleInstance.owns=false;
+        STARTUPINFOW start{sizeof(start)};
+        PROCESS_INFORMATION child{};
+        if(path.empty() || !CreateProcessW(path.c_str(),nullptr,nullptr,nullptr,FALSE,0,nullptr,
+                                          nullptr,&start,&child)) {
+            MessageBoxW(nullptr,L"Не удалось перезапустить Graphite Dock.",L"Graphite Dock",MB_ICONWARNING);
+            return 1;
+        }
+        CloseHandle(child.hThread);CloseHandle(child.hProcess);
     }
     return messageResult == -1 ? 5 : static_cast<int>(message.wParam);
 }

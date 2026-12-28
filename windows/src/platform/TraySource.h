@@ -13,7 +13,8 @@ struct Item {
     DWORD pid{};
     UINT id{};
     GUID guid{};
-    bool promoted{};
+    bool promoted{},self{};
+    unsigned long long fingerprint{};
 };
 struct Job {
     std::atomic<bool> cancelled{},ready{};
@@ -25,6 +26,7 @@ struct Job {
     Item target;
     HWND remembered{};
     ULONGLONG started{};
+    const char* method="unavailable";
     bool ambiguous{};
     std::vector<Item> items;
 };

@@ -28,13 +28,14 @@ inline Choice decode(const std::string& line) {
     return v;
 }
 inline constexpr int width=960,height=684,rail=220;
-inline constexpr std::array<int,10> order{0,5,6,7,8,1,2,3,9,4};
-constexpr int navY(int row) { return 100+43*row+(row>=5?38:0)+(row>=8?38:0); }
+inline constexpr std::array<int,11> order{0,5,6,7,8,1,2,3,10,9,4};
+constexpr int pageCount=static_cast<int>(order.size());
+constexpr int navY(int row) { return 96+40*row+(row>=5?34:0)+(row>=9?34:0); }
 constexpr int rowOf(int page) {
-    for(int i=0;i<10;++i) if(order[i]==page) return i;
+    for(int i=0;i<pageCount;++i) if(order[i]==page) return i;
     return 0;
 }
-constexpr int next(int page,int step) { return order[(rowOf(page)+step+10)%10]; }
+constexpr int next(int page,int step) { return order[(rowOf(page)+step+pageCount)%pageCount]; }
 constexpr int bodyX(int original) { return 272+(original-250)*636/584; }
 constexpr int bodyY(int original) { return 116+(original-115)*5/4; }
 constexpr int appearanceY(int original) {

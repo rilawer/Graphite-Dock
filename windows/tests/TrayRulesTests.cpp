@@ -1,10 +1,16 @@
 #include "platform/TrayRules.h"
 #include <cassert>
+#include "ui/TrayOptions.h"
 struct Named {std::wstring name;};
 int main(){
     using namespace tray;
     assert(clean(L"\n Telegram \r\n  Desktop  ")==L"Telegram Desktop");
     assert(clean(L" \t").empty());
+    assert(Options{}.topmost && !Options{}.automatic);
+    for(const auto& opt:{Options{},Options{32,20,68,100,22,400,true,false,true},
+            Options{16,8,44,0,0,0,false,true,true}}) assert(decode(encode(opt))==opt);
+    for(auto line:{"","tray2","tray1 12 8 44 0 0 0 0 1 1","tray1 16 8 44 0 0 0 0 1 2",
+            "tray1 16 8 44 0 0 0 0 1 0 trailing"}) assert(decode(line)==Options{});
     std::vector<Named> app{{L"Telegram"},{L"Steam"},{L"Steam"},{L"Steam Beta"}};
     assert(uniqueIndex(app,L"Steam")==-1);
     assert(uniqueIndex(app,L"Telegram")==0);

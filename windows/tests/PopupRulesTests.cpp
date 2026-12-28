@@ -16,6 +16,15 @@ int main() {
     static_assert(pos.bottom==927 && (pos.left+pos.right)/2==960);
     static_assert(place(screen,bottom,Side::Below,266,220,8).bottom==927);
     static_assert(place(screen,{10,100,60,150},Side::Left,250,180,8).left==68);
+    constexpr Rect app{40,60,100,120};
+    static_assert(bridge(app,{-120,-200,340,50},310,54,4));
+    static_assert(bridge(app,{-120,130,340,400},-100,127,4));
+    static_assert(bridge(app,{-190,10,32,220},34,203,4));
+    static_assert(bridge(app,{114,10,264,220},110,21,4));
+    static_assert(!bridge(app,{-120,-200,340,50},165,90,4)); // neighbouring icon
+    static_assert(!bridge(app,{-120,-200,340,50},380,56,4));
+    static_assert(!bridge({},app,20,20,4));
+    static_assert(leaveDelay>switchDelay && switchDelay>320);
     int tests=0;
     for(Rect work:{screen,Rect{-1920,-123,-80,930},Rect{500,-1100,1200,-40},Rect{0,0,400,240}}) {
         for(auto side:{Side::Above,Side::Below,Side::Right,Side::Left})

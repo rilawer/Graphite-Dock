@@ -15,9 +15,9 @@ namespace settingsui {
 using prefs::width;
 using prefs::height;
 using prefs::rail;
-constexpr int navBase=5700,presetBase=5710,modeId=6300,toneBase=6310,motionId=6320;
-constexpr const wchar_t* names[]={L"Оформление",L"Поведение",L"Анимации",L"Музыка",L"Общие",L"Панель",L"Индикаторы",L"Разделитель",L"Профили",L"Интерфейс"};
-constexpr const wchar_t* icons[]={L"\uE790",L"\uE7C4",L"\uE768",L"\uE8D6",L"\uE713",L"\uE771",L"\uEA3A",L"\uE8C4",L"\uE8B7",L"\uE706"};
+constexpr int navBase=5700,presetBase=5720,modeId=6300,toneBase=6310,motionId=6320;
+constexpr const wchar_t* names[]={L"Оформление",L"Поведение",L"Анимации",L"Музыка",L"Общие",L"Панель",L"Индикаторы",L"Разделитель",L"Профили",L"Интерфейс",L"Трей"};
+constexpr const wchar_t* icons[]={L"\uE790",L"\uE7C4",L"\uE768",L"\uE8D6",L"\uE713",L"\uE771",L"\uEA3A",L"\uE8C4",L"\uE8B7",L"\uE706",L"\uE7F4"};
 constexpr const wchar_t* hints[]={
     L"Посмотрите, как размер значков и фон меняют вид дока.",
     L"Выберите край экрана и условия, при которых док скрывается.",
@@ -28,7 +28,8 @@ constexpr const wchar_t* hints[]={
     L"Метки под значками показывают открытые окна.",
     L"Отделите закреплённые приложения от остальных открытых окон.",
     L"Сохраните варианты оформления или перенесите их на другой компьютер.",
-    L"Выберите оформление окна настроек. У дока своя тема."};
+    L"Выберите оформление окна настроек. У дока своя тема.",
+    L"Трей работает при замене панели задач Windows. Скрытие независимо от дока."};
 inline constexpr int closeId=6350, minimizeId=6351;
 inline Preview preview;
 inline DockBackBuffer surface;
@@ -171,9 +172,9 @@ void paint(HWND hwnd,PaintPreview paintPreview) {
     fill(dc,box(rail-1,0,1,height),line);
     text(dc,box(77,15,139,32),L"Graphite Dock",bold,ink);
     fill(dc,box(20,59,180,1),line);
-    text(dc,box(24,73,170,24),L"ДОК",smallFont,muted);
-    text(dc,box(24,326,177,24),L"ВЗАИМОДЕЙСТВИЕ",smallFont,muted);
-    text(dc,box(24,493,177,24),L"ПРИЛОЖЕНИЕ",smallFont,muted);
+    text(dc,box(24,69,170,24),L"ДОК",smallFont,muted);
+    text(dc,box(24,301,177,24),L"ВЗАИМОДЕЙСТВИЕ",smallFont,muted);
+    text(dc,box(24,495,177,24),L"ПРИЛОЖЕНИЕ",smallFont,muted);
     const int start=prefs::navY(prefs::rowOf(previousPage)), end=prefs::navY(prefs::rowOf(page));
     const int marker=start+static_cast<int>(std::lround((end-start)*progress(transition)));
     fill(dc,box(6,marker+10,3,20),accent,2);
@@ -195,7 +196,7 @@ void paint(HWND hwnd,PaintPreview paintPreview) {
         }
         plate(dc,box(248,225,684,370),card,line);
     } else {
-        constexpr int split[]={0,439,312,245,190,0,0,0,410,326};
+        constexpr int split[]={0,439,312,245,190,0,0,0,410,326,0};
         const int boundary=split[page];
         if(boundary) {
             plate(dc,box(248,94,684,boundary-100),card,line);
@@ -211,7 +212,7 @@ void paint(HWND hwnd,PaintPreview paintPreview) {
     EndPaint(hwnd,&ps);
 }
 inline bool isSwitch(int id) {
-    return id==motionId || id==6024 || id==5109 || id==5303 || id==5308 || id==5510 || id==5511;
+    return (id>=5620 && id<=5622) || id==motionId || id==6024 || id==5109 || id==5303 || id==5308 || id==5510 || id==5511;
 }
 inline bool checked(HWND hwnd) { return hwnd && SendMessageW(hwnd,BM_GETCHECK,0,0)==BST_CHECKED; }
 inline void check(HWND hwnd,bool on) {
@@ -256,7 +257,7 @@ inline LRESULT draw(const DRAWITEMSTRUCT& d) {
         fill(dc,{x-sz,y-sz,x+sz,y+sz},pressed?blend(tint,RGB(0,0,0),24):tint,7);
         if(hover || (d.itemState&ODS_FOCUS))
             text(dc,r,close?L"×":L"−",smallFont,RGB(60,40,25),DT_CENTER);
-    } else if (id>=navBase && id<navBase+10) {
+    } else if (id>=navBase && id<navBase+prefs::pageCount) {
         const int i=id-navBase;
         fill(dc,r,sidebar);
         const float amount=i==page?progress(transition):(i==previousPage?1.f-progress(transition):0.f);
