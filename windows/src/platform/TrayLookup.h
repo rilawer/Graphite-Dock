@@ -6,6 +6,7 @@
 #include <shlobj.h>
 #include <map>
 #include <cwchar>
+#include <cstring>
 
 namespace tray::lookup {
 struct Key {
@@ -124,9 +125,74 @@ inline bool bindGuidHost(Item& item,const Processes& running,const std::vector<I
     item.owner=host;item.pid=ownerPid;item.guidHost=true;
     return true;
 }
+struct ArtRecord {
+    std::wstring key,path,label;
+    Artwork type;
+};
+inline HICON decodeIcon(std::vector<BYTE>& bytes) {
+    constexpr BYTE header[]{137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82};
+    if(bytes.size()<33 || bytes.size()>524288 || std::memcmp(bytes.data(),header,sizeof(header))) return nullptr;
+    auto dimension=[&](unsigned pos) {
+        return !bytes[pos] && !bytes[pos+1] && (bytes[pos+2] || bytes[pos+3]) &&
+            (bytes[pos+2]*256+bytes[pos+3]<=256);
+    };
+    if(!dimension(16) || !dimension(20)) return nullptr;
+    return CreateIconFromResourceEx(bytes.data(),static_cast<DWORD>(bytes.size()),TRUE,0x00030000,0,0,LR_DEFAULTCOLOR);
+}
+inline HICON cachedIcon(const Key& key) {
+    DWORD count{};
+    if(RegGetValueW(key.value,nullptr,L"IconSnapshot",RRF_RT_REG_BINARY,nullptr,nullptr,&count) ||
+       count<33 || count>524288) return nullptr;
+    std::vector<BYTE> bytes(count);
+    if(RegGetValueW(key.value,nullptr,L"IconSnapshot",RRF_RT_REG_BINARY,nullptr,bytes.data(),&count)) return nullptr;
+    bytes.resize(count);
+    return decodeIcon(bytes);
+}
+inline int artIndex(const std::vector<ArtRecord>& records,const std::wstring& label) {
+    const auto type=artwork(label);
+    int best=0,index=-1;
+    for(size_t i=0;i<records.size();++i) {
+        auto& r=records[i];
+        const int score=!label.empty() && !_wcsicmp(label.c_str(),r.label.c_str())?2:
+                        type!=Artwork::Generic && type==r.type?1:0;
+        if(score>best) {best=score;index=static_cast<int>(i);}
+        else if(score==best) index=-1;
+    }
+    return index;
+}
+// Never create an item from history. A live UIA button can borrow artwork
+// without acquiring a stale PID, GUID, executable path or click handler.
+inline void decorate(Item& item,const std::vector<ArtRecord>& records,const Processes& running) {
+    if(item.icon) return;
+    auto index=artIndex(records,item.name);
+    if(index>=0) {
+        Key key;
+        auto path=std::wstring(L"Control Panel\\NotifyIconSettings\\")+records[index].key;
+        if(RegOpenKeyExW(HKEY_CURRENT_USER,path.c_str(),0,KEY_READ,&key.value)==ERROR_SUCCESS)
+            if(auto h=cachedIcon(key)) {item.icon.reset(h,DestroyIcon);return;}
+    }
+    auto type=artwork(item.name);
+    if(type==Artwork::Eject) {
+        wchar_t system[MAX_PATH]{};
+        auto n=GetSystemDirectoryW(system,MAX_PATH);
+        HICON icon{};
+        if(n && n<MAX_PATH && ExtractIconExW((std::wstring(system)+L"\\hotplug.dll").c_str(),0,&icon,nullptr,1)==1 && icon) {
+            item.icon.reset(icon,DestroyIcon);return;
+        }
+    }
+    for(auto& entry:running) {
+        const auto& file=entry.second.image;
+        if(file.empty() || (index<0 && (type==Artwork::Generic || artwork(file)!=type)) ||
+           (index>=0 && _wcsicmp(records[index].path.c_str(),file.c_str()))) continue;
+        SHFILEINFOW info{};
+        if(SHGetFileInfoW(file.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON) && info.hIcon) {
+            item.icon.reset(info.hIcon,DestroyIcon);return;
+        }
+    }
+}
 // History alone never qualifies an icon. Require a live process AND a positive
 // shell lookup for the exact GUID or owner window / notification ID.
-inline void append(Job& job,Processes& running) {
+inline void append(Job& job,Processes& running,std::vector<ArtRecord>& records) {
     Key root;
     job.registry=RegOpenKeyExW(HKEY_CURRENT_USER,L"Control Panel\\NotifyIconSettings",0,KEY_READ,&root.value);
     if(job.registry!=ERROR_SUCCESS) return;
@@ -143,6 +209,9 @@ inline void append(Job& job,Processes& running) {
         if(code || RegOpenKeyExW(root.value,name,0,KEY_READ,&k.value)) continue;
         ++job.keys;
         auto path=resolve(k.text(L"ExecutablePath"));
+        auto label=clean(k.text(L"InitialTooltip"));
+        const auto labelType=artwork(label);
+        records.push_back({name,path,label,labelType==Artwork::Generic?artwork(path):labelType});
         if(path.empty()) continue;
         NOTIFYICONIDENTIFIER ref{};
         ref.cbSize=sizeof(ref);
@@ -169,7 +238,7 @@ inline void append(Job& job,Processes& running) {
             }
             if(!found) continue;
             Item item;
-            item.name=clean(k.text(L"InitialTooltip"));
+            item.name=label;
             if(item.name.empty()) item.name=path.substr(path.find_last_of(L"\\/")+1);
             item.supplemental=true;
             item.image=app.image;item.guid=ref.guidItem;
@@ -184,7 +253,8 @@ inline void append(Job& job,Processes& running) {
             };
             if(std::none_of(job.items.begin(),job.items.end(),same)) {
                 SHFILEINFOW info{};
-                if(SHGetFileInfoW(app.image.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON))
+                if(auto icon=cachedIcon(k)) item.icon.reset(icon,DestroyIcon);
+                else if(SHGetFileInfoW(app.image.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON))
                     item.icon.reset(info.hIcon,DestroyIcon);
                 job.items.push_back(std::move(item));
             }

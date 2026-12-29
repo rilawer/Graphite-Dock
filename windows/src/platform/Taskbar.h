@@ -12,6 +12,7 @@ bool restoreNative();
 bool enable(HWND dock,bool startVisible=false);
 void disable();
 void reveal(bool show);
+void recheck();
 bool enabled();
 bool revealed();
 bool hidden();

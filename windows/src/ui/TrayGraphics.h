@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/TrayRules.h"
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wincodec.h>
@@ -115,6 +116,36 @@ struct Painter {
         float x=float((r.left+r.right-size)/2),y=float((r.top+r.bottom-size)/2);
         target->DrawBitmap(bitmap.Get(),{x,y,x+size,y+size},opacity,D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
         return true;
+    }
+    void fallbackIcon(RECT r,int size,Artwork art) {
+        const float k=size/20.f;
+        const float x=(r.left+r.right)*.5f,y=(r.top+r.bottom)*.5f;
+        auto pt=[&](float a,float b){return D2D1::Point2F(x+a*k,y+b*k);};
+        auto ink=color(art==Artwork::Nvidia?0x93d748:art==Artwork::Bluetooth?0x66b8ff:0xf3f3fa);
+        auto line=[&](float a,float b,float c,float d){
+            target->DrawLine(pt(a,b),pt(c,d),ink,1.55f*k,round.Get());
+        };
+        auto rect=[&](float a,float b,float c,float d){
+            target->DrawRoundedRectangle({{x+a*k,y+b*k,x+c*k,y+d*k},k,k},ink,1.45f*k);
+        };
+        if(art==Artwork::Eject) {
+            rect(-7,-3,2,8);rect(-5,-8,0,-3);
+            line(3,0,5,2);line(5,2,9,-3);
+        } else if(art==Artwork::Security) {
+            line(-7,-5,0,-8);line(0,-8,7,-5);line(-7,-5,-6,3);line(7,-5,6,3);
+            line(-6,3,0,8);line(0,8,6,3);line(0,-8,0,8);
+        } else if(art==Artwork::Bluetooth) {
+            line(0,-8,0,8);line(0,-8,5,-4);line(5,-4,-5,4);line(-5,-4,5,4);line(5,4,0,8);
+        } else if(art==Artwork::Music) {
+            line(-3,-5,6,-7);line(-3,-5,-3,5);line(6,-7,6,3);
+            target->FillEllipse({pt(-5,5),2.6f*k,2.1f*k},ink);
+            target->FillEllipse({pt(4,3),2.6f*k,2.1f*k},ink);
+        } else if(art==Artwork::Nvidia) {
+            rect(-6,-6,6,6);rect(-2,-2,2,2);
+            for(float i:{-3.f,0.f,3.f}) {line(i,-8,i,-6);line(i,6,i,8);line(-8,i,-6,i);line(6,i,8,i);}
+        } else {
+            for(float i:{-7.f,1.f}) for(float j:{-7.f,1.f}) rect(i,j,i+5.5f,j+5.5f);
+        }
     }
     void symbol(RECT r,int key,const Status& status,float angle) {
         float x=(r.left+r.right)*.5f,y=(r.top+r.bottom)*.5f;

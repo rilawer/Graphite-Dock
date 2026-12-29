@@ -124,7 +124,7 @@ int guard(const wchar_t* parentId) {
             }
         }
         const DWORD timeout=signals.show.signalled()?INFINITE:
-            (bar.attempts || missing?350:1500);
+            (bar.attempts || missing?80:bar.area.retrySoon()?125:1500);
         const DWORD result=MsgWaitForMultipleObjectsEx(3,waits,timeout,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
         if(result==WAIT_FAILED) return 9;
         if(result==WAIT_OBJECT_0+3) {
@@ -146,6 +146,9 @@ bool restoreNative() {
 bool enabled(){return process.value!=nullptr;}
 bool revealed(){return signals.show.signalled();}
 bool hidden(){return enabled() && !revealed() && signals.owned.signalled();}
+void recheck() {
+    if(hidden()) SetEvent(signals.wake.value);
+}
 void reveal(bool show) {
     if(!enabled()) return;
     if(show) SetEvent(signals.show.value);

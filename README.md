@@ -1,10 +1,10 @@
 # Graphite Dock for Windows 11
 
-**0.31.10 · Windows 11 x64 · C++20**
+**0.31.11 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
-Version 0.31.10 links GUID-based Discord icons to a unique Electron host. When Explorer exposes no button for a right-click, Graphite checks the XAML content bridge and can briefly open the Windows notification overflow to request the original menu. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
+Version 0.31.11 checks the visible bounds of maximized windows after taskbar replacement. The tray uses cached shell images or vector symbols when no live icon is available. The dock attempts to position the standard Safely Remove Hardware menu above its icon. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
 
 ## Taskbar replacement (experimental)
 

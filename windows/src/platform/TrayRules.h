@@ -24,6 +24,24 @@ inline std::wstring clean(const std::wstring& value) {
     }
     return result;
 }
+// Artwork hints never select a process or route a click.
+enum class Artwork { Generic, Eject, Nvidia, Security, Music, Bluetooth };
+inline Artwork artwork(std::wstring text) {
+    for(auto& c:text) {
+        if(c>=L'A' && c<=L'Z') c+=L'a'-L'A';
+        if(c>=L'А' && c<=L'Я') c+=L'а'-L'А';
+    }
+    auto has=[&](std::wstring_view part){return text.find(part)!=text.npos;};
+    if(has(L"безопасное извлечение") || has(L"безопасное отключение") ||
+       has(L"safely remove hardware") || has(L"eject media") || has(L"hotplug.dll")) return Artwork::Eject;
+    if(has(L"nvidia") || has(L"nvcontainer.exe") || has(L"nvtray.exe")) return Artwork::Nvidia;
+    if(has(L"windows security") || has(L"безопасность windows") ||
+       has(L"securityhealthsystray.exe") || has(L"защитник windows")) return Artwork::Security;
+    if(has(L"яндекс музыка") || has(L"яндекс.музыка") || has(L"yandex music") ||
+       has(L"yandexmusic.exe")) return Artwork::Music;
+    if(has(L"bluetooth") || has(L"блютуз")) return Artwork::Bluetooth;
+    return Artwork::Generic;
+}
 // Only match a whole product name, optionally followed by status text.
 // Never infer a process from a substring of a tooltip.
 enum class Product { Unknown,Telegram,Steam,Discord,Amnezia };

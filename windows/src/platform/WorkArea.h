@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <dwmapi.h>
 #include <algorithm>
 #include <cstdlib>
 #include <shellapi.h>
@@ -74,6 +75,43 @@ inline bool alignFrame(RECT frame,RECT before,RECT after,int tolerance,RECT& res
         frame.right+after.right-before.right,frame.bottom+after.bottom-before.bottom};
     return true;
 }
+// A maximized window may still have the previous taskbar inset even if the
+// shell reports the entire screen. DWM's visible bounds exclude resize borders.
+// Accept exactly one known strip, on any edge, and preserve the invisible frame.
+inline bool staleFrame(RECT frame,RECT visible,RECT screen,RECT oldWork,int dpi,LONG thickness,RECT& result) {
+    if(IsRectEmpty(&visible) || IsRectEmpty(&frame) || IsRectEmpty(&screen)) return false;
+    const LONG limit=MulDiv(16,dpi,96);
+    LONG gap[]{visible.left-screen.left,visible.top-screen.top,
+               screen.right-visible.right,screen.bottom-visible.bottom};
+    LONG old[]{oldWork.left-screen.left,oldWork.top-screen.top,
+               screen.right-oldWork.right,screen.bottom-oldWork.bottom};
+    int edge=-1;
+    for(int i=0;i<4;++i) {
+        if(gap[i]>=-limit && gap[i]<=2) continue;
+        if(edge>=0 || gap[i]<3 || gap[i]>std::min(screen.right-screen.left,screen.bottom-screen.top)/3)
+            return false;
+        auto near=[&](LONG expected){return expected>2 && std::abs(expected-gap[i])<=2;};
+        if(!near(old[i]) && !near(thickness) && !near(MulDiv(48,dpi,96)) &&
+           !near(MulDiv(40,dpi,96)) && !near(48) && !near(40)) return false;
+        edge=i;
+    }
+    if(edge<0) return false;
+    result=frame;
+    switch(edge) {
+    case 0:result.left-=gap[0];break;
+    case 1:result.top-=gap[1];break;
+    case 2:result.right+=gap[2];break;
+    case 3:result.bottom+=gap[3];break;
+    }
+    return true;
+}
+inline RECT releasedArea(RECT screen,RECT work,RECT window,RECT shell,int dpi) {
+    auto updated=resolveInset(screen,work,window,shell);
+    if(!EqualRect(&updated,&work)) return updated;
+    updated=legacyStrip(screen,work,dpi);
+    if(EqualRect(&updated,&work) && dpi!=96) updated=legacyStrip(screen,work,96);
+    return updated;
+}
 struct WorkArea {
     RECT screen{},original{},base{},last{};
     bool captured{},owned{};
@@ -86,10 +124,22 @@ struct WorkArea {
     }
     static bool publish(RECT r) {
         // Notify maximized windows without writing the user's profile.
-        return SystemParametersInfoW(SPI_SETWORKAREA,0,&r,SPIF_SENDCHANGE)!=FALSE;
+        // Avoid waiting on unrelated windows during launch or guard shutdown.
+        if(!SystemParametersInfoW(SPI_SETWORKAREA,0,&r,0)) return false;
+        SendNotifyMessageW(HWND_BROADCAST,WM_SETTINGCHANGE,SPI_SETWORKAREA,0);
+        return true;
     }
     HWND taskbar{},adjusted{};
-    RECT adjustedBounds{};
+    RECT adjustedBounds{},capturedBar{};
+    ULONGLONG adjustedAt{};
+    unsigned attempts{};
+    bool pendingFrame{};
+    static RECT shellBounds(HWND shell) {
+        APPBARDATA data{sizeof(data)};
+        data.hWnd=shell;
+        if(!SHAppBarMessage(ABM_GETTASKBARPOS,&data)) return {};
+        return data.rc;
+    }
     std::string previous;
     void trace(RECT now,RECT target,RECT frame,const char* status) try {
         std::ostringstream line;
@@ -105,34 +155,49 @@ struct WorkArea {
         std::ofstream(dir/L"workarea.log",std::ios::app)<<previous<<std::endl;
     } catch(...) {}
     void checkFrame(RECT now,RECT target,int dpi) {
+        pendingFrame=false;
         HWND fg=GetForegroundWindow();
-        RECT frame{},dest{};
+        RECT frame{},dest{},visible{};
+        DWORD cloak{};
         if(!fg || !IsWindowVisible(fg) || !IsZoomed(fg) || IsIconic(fg) ||
+           fg==taskbar || fg==GetShellWindow() || (GetWindowLongPtrW(fg,GWL_EXSTYLE)&WS_EX_TOOLWINDOW) ||
            MonitorFromWindow(fg,MONITOR_DEFAULTTONULL)!=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY) ||
-           !GetWindowRect(fg,&frame)) return;
-        if(!alignFrame(frame,original,target,MulDiv(16,dpi,96),dest)) {
-            adjusted=nullptr;
-            trace(now,target,frame,"maximized");return;
+           !GetWindowRect(fg,&frame) || (SUCCEEDED(DwmGetWindowAttribute(fg,DWMWA_CLOAKED,&cloak,sizeof(cloak))) && cloak)) {
+            adjusted=nullptr;return;
         }
-        if(adjusted==fg && EqualRect(&adjustedBounds,&frame)) return;
-        adjusted=fg;adjustedBounds=frame;
+        if(FAILED(DwmGetWindowAttribute(fg,DWMWA_EXTENDED_FRAME_BOUNDS,&visible,sizeof(visible))) ||
+           IsRectEmpty(&visible)) visible=frame;
+        const LONG thickness=std::min(capturedBar.right-capturedBar.left,capturedBar.bottom-capturedBar.top);
+        if(!staleFrame(frame,visible,target,original,dpi,thickness,dest) &&
+           (!EqualRect(&visible,&frame) || !alignFrame(frame,original,target,MulDiv(16,dpi,96),dest))) {
+            adjusted=nullptr;trace(now,target,visible,"maximized");return;
+        }
+        const auto time=GetTickCount64();
+        // Wait for a stable frame so we never fight the maximize animation.
+        if(adjusted!=fg || !EqualRect(&adjustedBounds,&frame)) {
+            adjusted=fg;adjustedBounds=frame;adjustedAt=time;attempts=0;pendingFrame=true;
+            trace(now,target,visible,"stale-frame");return;
+        }
+        if(attempts>=2) {trace(now,target,visible,"resize-declined");return;}
+        if(time-adjustedAt<(attempts?450u:100u)) {pendingFrame=true;return;}
+        if(GetForegroundWindow()!=fg || !IsZoomed(fg) || IsIconic(fg)) return;
+        ++attempts;adjustedAt=time;pendingFrame=true;
         const BOOL sent=SetWindowPos(fg,nullptr,dest.left,dest.top,dest.right-dest.left,dest.bottom-dest.top,
-            SWP_NOZORDER|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS|SWP_NOOWNERZORDER);
-        trace(now,target,frame,sent?"resize-request":"resize-failed");
+            SWP_NOZORDER|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS|SWP_NOOWNERZORDER|SWP_FRAMECHANGED);
+        trace(now,target,visible,sent?"resize-request":"resize-failed");
     }
     void capture(HWND shell) {
         RECT bar{};
         if(captured || !current(screen,original) || !GetWindowRect(shell,&bar)) return;
         taskbar=shell;
-        APPBARDATA data{sizeof(data)};
-        data.hWnd=shell;
-        if(!SHAppBarMessage(ABM_GETTASKBARPOS,&data)) data.rc={};
-        base=resolveInset(screen,original,bar,data.rc);
-        if(EqualRect(&base,&original)) base=legacyStrip(screen,original,GetDpiForWindow(shell));
+        capturedBar=bar;
+        base=releasedArea(screen,original,bar,shellBounds(shell),GetDpiForWindow(shell));
         last=original;captured=true;adjusted=nullptr;
         trace(original,base,bar,"capture");
     }
+    bool retrySoon() const {return pendingFrame;}
     void sync(DWORD parent) {
+        pendingFrame=false;
         RECT monitor{},now{};
         if(!current(monitor,now)) return;
         if(!captured || !EqualRect(&monitor,&screen)) {
@@ -145,10 +210,16 @@ struct WorkArea {
             // Explorer may publish a new inset after resume or a DPI change.
             RECT bar{};
             if(!GetWindowRect(taskbar,&bar)) return;
-            auto updated=reclaim(screen,now,bar);
-            if(EqualRect(&updated,&now)) updated=legacyStrip(screen,now,GetDpiForWindow(taskbar));
-            if(EqualRect(&updated,&now)) {trace(now,base,bar,"external-change");return;}
-            original=now;base=updated;last=now;owned=false;
+            auto updated=releasedArea(screen,now,bar,shellBounds(taskbar),GetDpiForWindow(taskbar));
+            if(EqualRect(&updated,&now) && !EqualRect(&now,&screen)) {
+                trace(now,base,bar,"external-change");return;
+            }
+            if(EqualRect(&now,&screen) && !EqualRect(&base,&screen)) {
+                // A third-party reservation was removed. Do not recreate it.
+                base=now;last=now;owned=false;
+            } else if(!EqualRect(&now,&screen)) {
+                original=now;base=updated;last=now;owned=false;
+            }
         }
         HWND dock=FindWindowW(L"GraphiteDockNativeDock",nullptr);
         DWORD pid{};
@@ -164,16 +235,21 @@ struct WorkArea {
         if(publish(target)) {
             owned=true;last=target;
             RECT actual{},bounds{};
-            if(current(bounds,actual)) trace(actual,target,{},EqualRect(&actual,&target)?"applied":"overridden");
+            if(current(bounds,actual)) {
+                trace(actual,target,{},EqualRect(&actual,&target)?"applied":"overridden");
+                if(!code && EqualRect(&actual,&screen)) checkFrame(actual,target,GetDpiForWindow(dock));
+            }
         } else trace(now,target,{},"publish-failed");
     }
     void restore() {
         RECT monitor{},now{};
         if(owned && current(monitor,now) && EqualRect(&screen,&monitor) && EqualRect(&last,&now) &&
            !EqualRect(&now,&original)) publish(original);
-        owned=captured=false;
+        owned=captured=pendingFrame=false;
+        adjusted=nullptr;
     }
 #else
+    bool retrySoon() const {return false;}
     void capture(HWND) {}
     void sync(DWORD) {}
     void restore() {}

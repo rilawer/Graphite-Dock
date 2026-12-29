@@ -2,6 +2,7 @@
 #include "platform/TraySource.h"
 #include "platform/TrayRules.h"
 #include "platform/TrayEvents.h"
+#include "platform/DeviceMenu.h"
 #include "ui/ContextMenu.h"
 #include "ui/Graphite.h"
 #include "graphics/DockBackBuffer.h"
@@ -356,7 +357,7 @@ struct Panel {
                 if(c.key>=0) {
                     const auto& item=items[c.key];
                     if(dragging && c.key==down) g.opacity*=.38f;
-                    if(!g.icon(r,item.icon.get(),px(options.icon))) g.text(r,item.name.substr(0,1),14,true);
+                    if(!g.icon(r,item.icon.get(),px(options.icon))) g.fallbackIcon(r,px(options.icon),artwork(item.name));
                     g.opacity=layer?progress:1.f;
                 } else if(c.key==calendar) {
                     int mid=(r.top+r.bottom)/2;
@@ -381,7 +382,8 @@ struct Panel {
             int half=px((options.icon+8)/2);
             RECT ghost{cursor.x-half,cursor.y-half,cursor.x+half,cursor.y+half};
             g.surface(ghost,8);
-            g.icon(ghost,items[down].icon.get(),px(options.icon));
+            if(!g.icon(ghost,items[down].icon.get(),px(options.icon)))
+                g.fallbackIcon(ghost,px(options.icon),artwork(items[down].name));
         }
         if(!g.finish()) return false;
         if(copy) return BitBlt(copy,0,0,area.right,area.bottom,buffer.memoryDc,0,0,SRCCOPY)!=FALSE;
@@ -444,6 +446,21 @@ struct Panel {
             action->context=right;action->twice=twice;
             action->target=items[key];
             action->chevron=chevron;
+            if(artwork(items[key].name)==Artwork::Eject) {
+                for(const auto& cell:cells) if(cell.key==key) {
+                    auto& target=action->device;
+                    target.anchor=cell.rect;
+                    // Align horizontally with the icon and vertically with
+                    // the grid so the menu does not cover neighbouring icons.
+                    target.anchor.top=cell.rect.top<bar.top?grid.top:bar.top;
+                    MapWindowPoints(window,nullptr,reinterpret_cast<POINT*>(&target.anchor),2);
+                    if(auto shell=explorerPid()) target.processes.push_back(shell);
+                    if(items[key].pid && liveOwner(items[key].owner,items[key].pid))
+                        target.processes.push_back(items[key].pid);
+                    probeMenu(target,{},&target.previous);
+                    break;
+                }
+            }
             GetCursorPos(&action->point);
             action->ambiguous=ambiguous;
             const auto brand=identity(action->target);
@@ -482,7 +499,14 @@ struct Panel {
         const auto now=GetTickCount64();
         const bool aborted=action->context && ((GetAsyncKeyState(VK_ESCAPE) |
             GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON))&0x8000);
-        if(!aborted && !action->ready && now<deadline) return;
+        const auto deviceAt=action->deviceRequest.load();
+        if(deviceAt && !aborted && !action->devicePopup && now<deadline) {
+            if(auto menu=newDeviceMenu(action->device)) {
+                action->devicePopup=menu;
+                action->deviceMoved=positionDeviceMenu(menu,action->device.anchor,px(8));
+            } else if(now<deviceAt+800) return;
+        }
+        if(!aborted && !action->ready && now<deadline && !action->devicePopup) return;
         KillTimer(window,resultTimer);
         action->cancelled=true;
         action->dismissFlyout();
@@ -494,6 +518,11 @@ struct Panel {
         HWND popup=ready?completed->popup:nullptr;
         DWORD pid=ready?completed->menuPid:0;
         bool ok=ready && completed->success;
+        if(completed->devicePopup && IsWindowVisible(completed->devicePopup)) {
+            popup=completed->devicePopup;
+            GetWindowThreadProcessId(popup,&pid);
+            ok=true;
+        }
         if(!ok && !aborted && completed->context && completed->armed) {
             popup=probeMenu(completed->menus,completed->point);
             if(popup) GetWindowThreadProcessId(popup,&pid);
@@ -512,8 +541,9 @@ struct Panel {
                <<" owner="<<bool(t.owner)<<" id="<<t.id<<" cached="<<bool(t.endpoint)
                <<" method="<<(aborted?"cancelled":ok && (!ready || !completed->success)?"observed-on-return":
                                     ready?completed->method:"timeout")
-               <<" double="<<completed->twice<<" timeout="<<(!ready && !aborted)<<" ambiguous="<<completed->ambiguous
-               <<" stage="<<completed->stage.load()<<" menu_pid="<<pid;
+               <<" double="<<completed->twice<<" timeout="<<(!ready && !aborted && !ok)<<" ambiguous="<<completed->ambiguous
+               <<" stage="<<completed->stage.load()<<" menu_pid="<<pid
+               <<" eject="<<(deviceAt!=0)<<" positioned="<<completed->deviceMoved;
             if(ready && completed->context) {
                 out<<" rebound="<<completed->rebound<<" target_pid="<<completed->resolvedPid
                    <<" target_id="<<completed->resolvedId<<" family="<<completed->menus.processes.size()<<" foreground="<<completed->foregroundGranted
@@ -537,7 +567,7 @@ struct Panel {
             }
         }
         if(ok) {
-            contextPid=completed->context?pid:0;
+            contextPid=(completed->context || completed->devicePopup)?pid:0;
             contextWindow=popup;
             keepUntil=GetTickCount64()+750;
             return;
@@ -817,6 +847,11 @@ bool checkFrames() {
     if(p.size()!=countBefore || p.hot!=none) return false;
     p.injectSelf();p.injectSelf();p.arrange();
     if(std::count_if(p.items.begin(),p.items.end(),[](const Item& item){return item.self;})!=1) return false;
+    int fallback=0;
+    for(auto& i:p.items) if(!i.self && fallback<4) {
+        static constexpr const wchar_t* labels[]{L"Безопасное извлечение устройств и дисков",L"NVIDIA",L"Безопасность Windows",L"Example"};
+        i.icon.reset();i.name=labels[fallback++];
+    }
     p.animate(true);
     for(int dpi:{96,120,144,192}) {
         p.testDpi=dpi;

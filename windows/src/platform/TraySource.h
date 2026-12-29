@@ -66,6 +66,11 @@ struct Job {
     const char* route="shell";
     bool rebound{};
     MenuTargets menus;
+    MenuTargets device;
+    std::atomic<ULONGLONG> deviceRequest{};
+    // Only the UI thread reads/writes devicePopup and deviceMoved.
+    HWND devicePopup{};
+    bool deviceMoved{};
     std::atomic<bool> armed{}; // publishes immutable menu targets to the UI timeout path
     HRESULT menuResult=E_PENDING;
     bool foregroundGranted{},nativeSent{},cachedAttempt{},freshAttempt{},aliasMatch{},boundsMatch{};

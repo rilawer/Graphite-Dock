@@ -6110,6 +6110,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
             }
         } else if (wParam == kScanTimer) {
             KillTimer(hwnd, kScanTimer);
+            if(g_taskbarHidden) taskbar::recheck();
             if (g_scanGate.consume(g_dragItemId || g_dragging || g_pressedIndex >= 0)) RequestWindowScan();
         } else if (wParam == 2 && !g_windowScanWorkerStarted &&
                    g_dragItemId == 0 && !g_dragging && RefreshRunningState()) {
@@ -6422,6 +6423,8 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         // repeatedly. Relayout the dock without destroying a live picker.
         if(message==WM_DISPLAYCHANGE) HideWindowPreview();
         LayoutWindow();
+        if(g_taskbarHidden && (message==WM_DISPLAYCHANGE || wParam==SPI_SETWORKAREA))
+            taskbar::recheck();
         DrawDock();
         return 0;
 

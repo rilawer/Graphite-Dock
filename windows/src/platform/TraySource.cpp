@@ -390,12 +390,17 @@ void supplement(Job& job,lookup::Processes& running) {
 }
 bool invokeButton(Job& job,ComPtr<IUIAutomationElement> button) {
         if(!button || job.cancelled) return false;
+        auto signalDevice=[&] {
+            if(!job.device.processes.empty()) job.deviceRequest=GetTickCount64();
+            return !job.cancelled;
+        };
         if(job.context) {
             ComPtr<IUIAutomationElement3> element;
             job.method="context";
             job.menuResult=button.As(&element);
             if(FAILED(job.menuResult) || job.cancelled) return false;
             job.stage="shell-request";
+            if(!signalDevice()) return false;
             job.menuResult=element->ShowContextMenu();
             return job.menuResult==S_OK;
         }
@@ -403,13 +408,13 @@ bool invokeButton(Job& job,ComPtr<IUIAutomationElement> button) {
             job.method="default";
             ComPtr<IUIAutomationLegacyIAccessiblePattern> pattern;
             return SUCCEEDED(button->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId,IID_PPV_ARGS(pattern.GetAddressOf())))
-                && pattern && !job.cancelled && pattern->DoDefaultAction()==S_OK;
+                && pattern && signalDevice() && pattern->DoDefaultAction()==S_OK;
         };
         if(job.twice && legacy()) return true;
         job.method="invoke";
         ComPtr<IUIAutomationInvokePattern> invoke;
         if(SUCCEEDED(button->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(invoke.GetAddressOf())))
-            && invoke && !job.cancelled && invoke->Invoke()==S_OK) return true;
+            && invoke && signalDevice() && invoke->Invoke()==S_OK) return true;
         if(!job.twice && legacy()) return true;
         return false;
 }
@@ -616,8 +621,13 @@ void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
                 job.original=job.items.size();
                 if(!job.cancelled && (job.original==0 || job.deep)) {
                     lookup::Processes running;
-                    lookup::append(job,running);
+                    std::vector<lookup::ArtRecord> art;
+                    lookup::append(job,running,art);
                     if(!job.cancelled) supplement(job,running);
+                    for(auto& item:job.items) {
+                        if(job.cancelled) break;
+                        if(!item.icon) lookup::decorate(item,art,running);
+                    }
                 }
                 std::stable_partition(job.items.begin(),job.items.end(),[](auto& item){return item.promoted;});
                 for(auto& item:job.items) {

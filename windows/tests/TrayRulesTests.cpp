@@ -6,6 +6,11 @@ int main(){
     using namespace tray;
     assert(clean(L"\n Telegram \r\n  Desktop  ")==L"Telegram Desktop");
     assert(clean(L" \t").empty());
+    assert(artwork(L"Безопасное извлечение устройств и дисков")==Artwork::Eject);
+    assert(artwork(L"Safely Remove Hardware and Eject Media")==Artwork::Eject);
+    assert(artwork(L"NVIDIA Settings")==Artwork::Nvidia);
+    assert(artwork(L"Безопасность Windows")==Artwork::Security);
+    assert(artwork(L"Other")==Artwork::Generic);
     assert(Options{}.topmost && !Options{}.automatic);
     for(const auto& opt:{Options{},Options{32,20,68,100,22,400,true,false,true},
             Options{16,8,44,0,0,0,false,true,true}}) assert(decode(encode(opt))==opt);

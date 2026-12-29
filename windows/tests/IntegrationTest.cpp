@@ -186,7 +186,46 @@ void testEmptyTray() {
     tray::testFlyout=nullptr;
     DestroyWindow(root);
 }
+void testSnapshot() {
+    std::vector<BYTE> png{137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,16,0,0,0,16,8,6,0,0,0,31,243,255,97,0,0,0,25,73,68,65,84,120,156,99,16,170,89,245,159,18,204,48,106,192,168,1,163,6,12,23,3,0,132,242,55,31,51,34,103,249,0,0,0,0,73,69,78,68,174,66,96,130};
+    auto h=tray::lookup::decodeIcon(png);
+    assert(h);DestroyIcon(h);
+    png[16]=1;
+    assert(!tray::lookup::decodeIcon(png));
+    png.resize(16);
+    assert(!tray::lookup::decodeIcon(png));
+    using tray::Artwork;
+    std::vector<tray::lookup::ArtRecord> entries{{L"A",L"",L"NVIDIA Settings",Artwork::Nvidia}};
+    assert(tray::lookup::artIndex(entries,L"NVIDIA App")==0);
+    entries.push_back({L"B",L"",L"NVIDIA Control Panel",Artwork::Nvidia});
+    assert(tray::lookup::artIndex(entries,L"NVIDIA App")==-1);
+    assert(tray::lookup::artIndex(entries,L"NVIDIA Settings")==0);
+}
+void testStaleFrame() {
+    RECT screen{0,0,1920,1080};
+    for(int dpi:{96,120,144,168,192,240,288}) for(int side=0;side<4;++side) {
+        auto stale=screen;
+        int n=MulDiv(48,dpi,96);
+        if(side==0) stale.top+=n;
+        if(side==1) stale.left+=n;
+        if(side==2) stale.bottom-=n;
+        if(side==3) stale.right-=n;
+        auto frame=stale;
+        InflateRect(&frame,8,8);
+        RECT dest{},expected=screen;
+        InflateRect(&expected,8,8);
+        assert(taskbar::staleFrame(frame,stale,screen,screen,dpi,0,dest));
+        assert(EqualRect(&dest,&expected));
+        auto released=taskbar::releasedArea(screen,stale,{},{},dpi);
+        assert(EqualRect(&released,&screen));
+        assert(!taskbar::staleFrame(expected,screen,screen,stale,dpi,0,dest));
+    }
+    RECT result{};
+    for(auto keep:{RECT{0,48,1920,1032},RECT{80,80,900,740},RECT{0,160,1920,1080}})
+        assert(!taskbar::staleFrame(keep,keep,screen,screen,96,48,result));
+}
 int main() {
+    testSnapshot();testStaleFrame();
     testEvents(true);testEvents(false);testMenuTracking();testDelayedMenu();testDiscordGuid();testEmptyTray();
     RECT s{0,0,1920,1080};
     for(auto b:{RECT{0,0,1920,48},RECT{0,1032,1920,1080},RECT{0,0,48,1080},RECT{1872,0,1920,1080}}) {
