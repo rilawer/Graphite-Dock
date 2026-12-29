@@ -14,11 +14,51 @@ inline Handler handler(HWND window,UINT id) {
        cls.find(L"TrayIconMessageWindowClass")!=cls.npos) return Handler::Qt;
     return Handler::Other;
 }
+inline bool liveOwner(HWND window,DWORD pid) {
+    DWORD current{};
+    return window && pid && GetWindowThreadProcessId(window,&current) && current==pid;
+}
+
+// Restrict tracking to transient menus. A normal Settings window must stay
+// under the application's control even when it opens in the same process.
+inline bool transientMenu(HWND window,DWORD pid) {
+    if(!liveOwner(window,pid) || !IsWindowVisible(window) || IsIconic(window)) return false;
+    wchar_t buffer[256]{};
+    if(!GetClassNameW(window,buffer,256)) return false;
+    const std::wstring_view cls(buffer);
+    const auto style=GetWindowLongPtrW(window,GWL_STYLE);
+    return cls==L"#32768" ||
+        ((style&WS_POPUP) && !(style&WS_CAPTION) &&
+         ((cls.starts_with(L"Qt") && cls.find(L"Popup")!=cls.npos) ||
+          cls.starts_with(L"Chrome_WidgetWin_") || cls.starts_with(L"WindowsForms10.")));
+}
+inline HWND findMenu(DWORD pid,POINT origin) {
+    if(!pid) return nullptr;
+    struct Probe {DWORD pid;POINT where;HWND hit;};
+    Probe state{pid,origin,nullptr};
+    EnumWindows([](HWND window,LPARAM data)->BOOL {
+        auto& p=*reinterpret_cast<Probe*>(data);
+        RECT r{};
+        if(transientMenu(window,p.pid) && GetWindowRect(window,&r)) {
+            const int pad=MulDiv(72,GetDpiForWindow(window),96);
+            InflateRect(&r,pad,pad);
+            if(PtInRect(&r,p.where)) {p.hit=window;return FALSE;}
+        }
+        return TRUE;
+    },reinterpret_cast<LPARAM>(&state));
+    return state.hit;
+}
+inline HWND modalOwner(DWORD pid) {
+    GUITHREADINFO info{sizeof(info)};
+    if(pid && GetGUIThreadInfo(0,&info) && (info.flags&GUI_INMENUMODE) &&
+       liveOwner(info.hwndMenuOwner,pid)) return info.hwndMenuOwner;
+    return nullptr;
+}
+
 // Formats implemented by Qt's qwindowssystemtrayicon.cpp (version 4)
 // and Electron's notify_icon_host.cc (legacy notification format).
 inline bool dispatch(HWND window,DWORD pid,UINT id,POINT point,bool menu,bool twice) {
-    DWORD current{};
-    if(!window || !pid || !GetWindowThreadProcessId(window,&current) || current!=pid) return false;
+    if(!liveOwner(window,pid)) return false;
     switch(handler(window,id)) {
     case Handler::Qt: {
         auto coords=MAKEWPARAM(point.x,point.y);

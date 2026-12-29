@@ -27,7 +27,7 @@ struct Job {
     size_t original{},accessible{};
     Item target;
     POINT point{};
-    HWND remembered{};
+    HWND remembered{},popup{};
     ULONGLONG started{};
     const char* method="unavailable";
     bool ambiguous{},allowAlias{},deep{};

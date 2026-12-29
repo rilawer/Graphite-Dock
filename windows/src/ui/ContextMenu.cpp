@@ -11,7 +11,7 @@
 
 namespace {
 using Entries=std::vector<DarkDockMenuEntry>;
-constexpr UINT_PTR animation=1;
+constexpr UINT_PTR animation=1,watch=2;
 constexpr UINT backId=0xfffe;
 constexpr auto className=L"GraphiteDockGraphitePopup";
 struct State {
@@ -179,6 +179,15 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     case WM_NCHITTEST: if(s.label) return HTTRANSPARENT; break;
     case WM_MOUSEACTIVATE: if(s.label) return MA_NOACTIVATE; break;
     case WM_TIMER: {
+        if(w==watch) {
+            POINT pt{};
+            RECT bounds{};
+            const bool outside=GetCursorPos(&pt) && GetWindowRect(hwnd,&bounds) && !PtInRect(&bounds,pt);
+            if(!s.closing && ((GetAsyncKeyState(VK_ESCAPE)&0x8000) ||
+               (outside && ((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000))))
+                finish(s,0);
+            return 0;
+        }
         const auto now=GetTickCount64();
         if(s.closing) {
             const float t=popup::ease(now-s.closeAt,popup::fadeOut);
@@ -233,6 +242,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
                   !s.rows()[s.hot].children.empty())) invoke(s,s.hot,true);
         return 0;
     case WM_NCDESTROY:
+        KillTimer(hwnd,watch);
         KillTimer(hwnd,animation);
         s.done=true; s.window=nullptr; s.blur.destroy();
         if(s.label) { s.buffer.reset(); tipId=0; for(auto f:{s.body,s.bold,s.symbol}) if(f) DeleteObject(f); s.body=s.bold=s.symbol=nullptr; }
@@ -281,6 +291,7 @@ UINT TrackDarkDockMenu(HWND owner,PopupAnchor anchor,const Entries& entries,
     if(!create(s,owner)) { tracking=false;return 0; }
     SetForegroundWindow(s.window);
     SetFocus(s.window);
+    SetTimer(s.window,watch,40,nullptr);
     while(!s.done) {
         MSG m{};
         const BOOL status=GetMessageW(&m,nullptr,0,0);

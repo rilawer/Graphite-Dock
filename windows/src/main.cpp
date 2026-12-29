@@ -197,6 +197,8 @@ static ULONGLONG g_lastDockPointerAt{};
 static bool g_dockVisibilityAnimating{};
 
 static RECT g_previewAnchor{};
+static POINT g_pickerOrigin{},g_dismissPoint{};
+static bool g_waitForPointerMove{};
 static bool g_pickerPinned{};
 
 struct WindowPreviewCard {
@@ -1733,8 +1735,9 @@ static bool PreviewCardsMatch(const DockItem& item) {
         return false;
     }
     for (std::size_t i = 0; i < previewWindows.size(); ++i) {
-        if (g_previewCards[i].sourceWindow != previewWindows[i] ||
-            !IsWindow(g_previewCards[i].sourceWindow)) return false;
+        const auto source=g_previewCards[i].sourceWindow;
+        if(!IsWindow(source) || std::find(previewWindows.begin(),previewWindows.end(),source)==previewWindows.end())
+            return false;
     }
     return true;
 }
@@ -1863,6 +1866,7 @@ static void BuildWindowPreview(DockItem& item) {
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 
+    if(g_previewItemId!=item.id) GetCursorPos(&g_pickerOrigin);
     g_previewItemId = item.id;
     g_previewAnchor = anchorRect;
     g_previewCards.reserve(previewWindows.size());
@@ -1967,8 +1971,6 @@ static void ShowWindowPreviewForItem(DockItem& item) {
             }
         }
         if (!IsWindowVisible(g_previewHwnd)) ShowWindow(g_previewHwnd, SW_SHOWNOACTIVATE);
-        SetWindowPos(g_previewHwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if (visualContentChanged) InvalidateRect(g_previewHwnd, nullptr, TRUE);
         return;
     }
@@ -2112,18 +2114,17 @@ static std::wstring AppCaption(const DockItem& item) {
 
 static bool InPreviewCorridor(POINT cursor,const RECT& cards) {
     auto item=std::find_if(g_items.begin(),g_items.end(),[](const DockItem& i){return i.id==g_previewItemId;});
+    auto holds=[&](RECT r) {
+        return popup::anchored({r.left,r.top,r.right,r.bottom},
+            {cards.left,cards.top,cards.right,cards.bottom},cursor.x,cursor.y,ScalePx(10.f),
+            g_behavior.edge==DockEdge::Left || g_behavior.edge==DockEdge::Right);
+    };
+    if(holds(g_previewAnchor) || popup::nearPoint(cursor.x,cursor.y,
+            g_pickerOrigin.x,g_pickerOrigin.y,ScalePx(4.f))) return true;
     if(item==g_items.end() || item->removing) return false;
     RECT anchor=item->hit;
     MapWindowPoints(g_hwnd,nullptr,reinterpret_cast<POINT*>(&anchor),2);
-    auto inside=[&](const RECT& a) {
-        return popup::bridge({a.left,a.top,a.right,a.bottom},
-            {cards.left,cards.top,cards.right,cards.bottom},cursor.x,cursor.y,ScalePx(5.f));
-    };
-    // Zooming can make the anchor overlap the popup, leaving no geometric gap.
-    auto region=[](const RECT& r){return popup::Rect{r.left,r.top,r.right,r.bottom};};
-    return inside(anchor) || inside(g_previewAnchor) ||
-           popup::travel(region(anchor),region(cards),cursor.x,cursor.y,ScalePx(14.f),
-                         g_behavior.edge==DockEdge::Left || g_behavior.edge==DockEdge::Right);
+    return holds(anchor);
 }
 
 static void UpdateWindowPreviewTracking(HWND dockWindow) {
@@ -2145,6 +2146,9 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
     RECT dockRect{};
     GetWindowRect(dockWindow, &dockRect);
     const bool overDock = PtInRect(&dockRect, cursor) != FALSE;
+    if(g_waitForPointerMove && !g_previewHwnd && overDock &&
+        popup::nearPoint(cursor.x,cursor.y,g_dismissPoint.x,g_dismissPoint.y,ScalePx(3.f))) return;
+    g_waitForPointerMove=false;
     RECT previewRect{};
     const bool overPreview = g_previewHwnd && IsWindow(g_previewHwnd) &&
                              GetWindowRect(g_previewHwnd, &previewRect) &&
@@ -2158,10 +2162,22 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
         const bool stale=std::none_of(g_previewCards.begin(),g_previewCards.end(),
             [](const auto& c){return IsWindowVisible(c.sourceWindow)!=FALSE;});
         if(outside || stale || (GetAsyncKeyState(VK_ESCAPE)&0x8000)) {
+            g_waitForPointerMove=true;
+            g_dismissPoint=cursor;
             HideWindowPreview();
             g_hoveredPreviewItemId=0;
             KillTimer(dockWindow,kWindowPreviewTimerId);
             g_windowPreviewTimerActive=false;
+            return;
+        }
+        // Preserve the live DWM thumbnails across transient shell scans. Only
+        // rebuild an open group if a source really disappeared.
+        if(std::any_of(g_previewCards.begin(),g_previewCards.end(),
+            [](const auto& c){return !IsWindowVisible(c.sourceWindow);})) {
+            auto group=std::find_if(g_items.begin(),g_items.end(),
+                [](const DockItem& i){return i.id==g_previewItemId;});
+            if(group!=g_items.end() && !CollectPreviewableWindows(*group).empty())
+                ShowWindowPreviewForItem(*group);
             return;
         }
         if(g_pickerPinned) return;
@@ -2188,6 +2204,10 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
             g_hoveredPreviewItemId=item.id;
             g_hoverStartedAt=now;
             g_previewCloseStartedAt=0;
+        }
+        if(g_previewHwnd && g_previewItemId==item.id) {
+            g_previewCloseStartedAt=0;
+            return;
         }
         if(g_previewHwnd && g_previewItemId!=item.id && now-g_hoverStartedAt<popup::switchDelay)
             return;
@@ -6384,7 +6404,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         UpdateRefreshRate();
         [[fallthrough]];
     case WM_SETTINGCHANGE:
-        if(message==WM_DISPLAYCHANGE || wParam==SPI_SETWORKAREA) HideWindowPreview();
+        // Explorer and our taskbar guard can broadcast SPI_SETWORKAREA
+        // repeatedly. Relayout the dock without destroying a live picker.
+        if(message==WM_DISPLAYCHANGE) HideWindowPreview();
         LayoutWindow();
         DrawDock();
         return 0;

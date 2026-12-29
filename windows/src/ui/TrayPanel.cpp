@@ -47,6 +47,19 @@ void diagnose(const Job& job,bool initial) try {
     std::ofstream out(logs/L"runtime-windows.log",std::ios::app);
     if(out && (out<<line.str()<<std::endl)) previous=line.str();
 } catch(...) {}
+bool expired(const Item& i) {
+    if(i.self || !i.pid) return false;
+    if(i.owner) return !liveOwner(i.owner,i.pid);
+#ifdef GRAPHITE_TRAY_TEST
+    return false; // The shell fixture uses synthetic process IDs.
+#else
+    HANDLE h=OpenProcess(SYNCHRONIZE,FALSE,i.pid);
+    if(!h) return GetLastError()==ERROR_INVALID_PARAMETER;
+    const bool ended=WaitForSingleObject(h,0)==WAIT_OBJECT_0;
+    CloseHandle(h);
+    return ended;
+#endif
+}
 struct Panel {
     HWND window{},dock{};
     RECT avoid{};
@@ -57,6 +70,24 @@ struct Panel {
     int hot=none,down=none,page{},dpi=96;
     bool open{},tip{},initial{};
     DWORD contextPid{};
+    HWND contextWindow{};
+    bool followingMenu() const {
+        return contextPid && (transientMenu(contextWindow,contextPid) || modalOwner(contextPid));
+    }
+    void endMenu(bool cancel=false) {
+        if(!contextPid) return;
+        // A no-activate tray click does not always deactivate a native menu.
+        // Cancel only its verified menu loop, never close an application frame.
+        if(cancel) {
+            if(auto owner=modalOwner(contextPid)) PostMessageW(owner,WM_CANCELMODE,0,0);
+            else if(transientMenu(contextWindow,contextPid))
+                PostMessageW(contextWindow,WM_CANCELMODE,0,0);
+        }
+        contextPid=0;contextWindow=nullptr;
+        if(scan) scan->cancelled=true;
+        scan.reset();refreshAt=0;
+        keepUntil=GetTickCount64()+350;
+    }
     ULONGLONG fade{},hoverStart{};
     int previousHot=none;
     float progress{},startProgress{},highlight=1;
@@ -89,7 +120,7 @@ struct Panel {
     void conceal(bool hide,bool immediate=false) {
         if(concealed==hide && !immediate) return;
         concealed=hide;
-        if(hide) {clearHover();open=closing=false;progress=0;fade=0;}
+        if(hide) {endMenu(true);clearHover();open=closing=false;progress=0;fade=0;}
         fadeFrom=visibility;
         if(hide) {cancelClick();blurBar.hide();blurGrid.hide();}
         transition=GetTickCount64();
@@ -359,6 +390,7 @@ struct Panel {
         return UpdateLayeredWindow(window,buffer.screenDc,nullptr,&sizePx,buffer.memoryDc,&zero,0,&blend,ULW_ALPHA)!=FALSE;
     }
     void tooltip() {
+        if(action || menuActive || followingMenu()) return;
         for(auto& c:cells) if(c.key==hot) {
             RECT r=c.rect;
             MapWindowPoints(window,nullptr,reinterpret_cast<POINT*>(&r),2);
@@ -445,11 +477,16 @@ struct Panel {
     }
     void pollAction() {
         if(!action) return;
-        if(!action->ready && GetTickCount64()<deadline) return;
+        const auto now=GetTickCount64();
+        const bool aborted=action->context && ((GetAsyncKeyState(VK_ESCAPE) |
+            GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON))&0x8000);
+        if(!aborted && !action->ready && now<deadline) return;
         KillTimer(window,resultTimer);
         action->cancelled=true;
         auto completed=std::move(action);
-        const bool ok=completed->ready && completed->success;
+        const bool ready=completed->ready.load();
+        const bool ok=ready && completed->success;
+        if(aborted) {refreshAt=0;return;}
         if(!logs.empty()) try {
             std::ofstream out(logs/L"runtime-windows.log",std::ios::app);
             out<<"tray action="<<(completed->context?"menu":"open")<<" pid="<<completed->target.pid
@@ -469,6 +506,7 @@ struct Panel {
         }
         if(ok) {
             contextPid=completed->context?completed->target.pid:0;
+            contextWindow=completed->popup;
             keepUntil=GetTickCount64()+750;
             return;
         }
@@ -477,7 +515,14 @@ struct Panel {
         POINT pos{};
         GetWindowRect(window,&rect);
         GetCursorPos(&pos);
-        if(completed->context && PtInRect(&rect,pos)) {
+        if(completed->context && !expired(completed->target) && PtInRect(&rect,pos) &&
+           abs(pos.x-completed->point.x)<=px(16) && abs(pos.y-completed->point.y)<=px(16)) {
+            // The accessibility provider may still be inside a modal call.
+            if(auto popup=findMenu(completed->target.pid,completed->point);
+               popup || modalOwner(completed->target.pid)) {
+                contextWindow=popup;contextPid=completed->target.pid;
+                return;
+            }
             auto id=token(completed->target);
             MenuScope scope;
             auto choice=TrackDarkDockMenu(dock,{rect,popup::Side::Above},
@@ -512,13 +557,20 @@ struct Panel {
         if(!devices && now>=deviceAt) {devices=DeviceTask::begin();deviceAt=now+3000;}
 #endif
         if(status!=old) InvalidateRect(window,nullptr,FALSE);
-        // Keep the target under the pointer stable until the gesture ends.
-        if(scan && scan->ready && down==none && hot==none && pending<0 && !action && !menuActive && !dragging) {
+        // Hover alone must not indefinitely retain an exited application's icon.
+        const bool idle=down==none && pending<0 && !action && !menuActive && !dragging && !followingMenu();
+        if(idle && std::erase_if(items,expired)) {
+            painter.images.clear();
+            arrange();resetLayout();
+            refreshAt=0;
+        }
+        if(scan && scan->ready && idle) {
             diagnose(*scan,initial);
             initial=false;
             if(scan->success) {
                 auto oldItems=std::move(items);
                 items=std::move(scan->items);
+                std::erase_if(items,expired);
                 injectSelf();arrange();
                 bool changed=items.size()!=oldItems.size();
                 for(int i=0;i<size();++i) {
@@ -543,7 +595,7 @@ struct Panel {
             }
             scan.reset();
         }
-        if(!scan && now>=refreshAt) {
+        if(!scan && now>=refreshAt && !followingMenu()) {
             scan=std::make_shared<Job>();
             scan->deep=refreshAt==0 || std::any_of(items.begin(),items.end(),[](const Item& i){return i.supplemental;});
             submit(scan);
@@ -552,7 +604,7 @@ struct Panel {
         layout();
     }
     void release() {
-        contextPid=0;cancelClick();lastClick=lastKey=0;retryDouble=lastSucceeded=false;
+        endMenu(true);cancelClick();lastClick=lastKey=0;retryDouble=lastSucceeded=false;
         blurBar.destroy();blurGrid.destroy();
         clearHover();
         if(scan) scan->cancelled=true;
@@ -655,6 +707,10 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         if(w==leaveTimer && p.open) {
             POINT pos{};
             GetCursorPos(&pos); ScreenToClient(hwnd,&pos);
+            if(p.followingMenu()) {
+                if(GetAsyncKeyState(VK_ESCAPE)&0x8000) p.endMenu(true);
+                return 0;
+            }
             if(menuActive || p.action || p.pending>=0 || p.contains(pos) || !((GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000))
                 return 0;
         }
@@ -669,6 +725,7 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         }
         [[fallthrough]];
     case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:
+        p.endMenu(true);
         p.cancelClick();p.start=point;p.dragging=false;
         p.down=p.hit(point);
         SetCapture(hwnd);
@@ -712,6 +769,20 @@ bool checkFrames() {
     auto& p=panel;
     p.status={L"17:41",L"28.12.2026",L"RU",true,true,false,65};
     if(!dockIcon) return false;
+    // Simulate exit while hovering. Capture must freeze the list until release.
+    auto countBefore=p.size();
+    Item ghost;
+    ghost.owner=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+    ghost.pid=GetCurrentProcessId();
+    if(!ghost.owner || expired(ghost)) return false;
+    p.items.push_back(ghost);
+    p.down=p.hot=countBefore;
+    DestroyWindow(ghost.owner);
+    p.update();
+    if(p.size()!=countBefore+1) return false;
+    p.down=none;
+    p.update();
+    if(p.size()!=countBefore || p.hot!=none) return false;
     p.injectSelf();p.injectSelf();p.arrange();
     if(std::count_if(p.items.begin(),p.items.end(),[](const Item& item){return item.self;})!=1) return false;
     p.animate(true);
@@ -814,11 +885,8 @@ void tick(bool full,bool menu) {
     POINT local=cursor;ScreenToClient(p.window,&local);
     auto now=GetTickCount64();
     if(p.contextPid) {
-        GUITHREADINFO info{sizeof(info)};
-        DWORD pid{};
-        if(GetGUIThreadInfo(0,&info) && info.hwndMenuOwner &&
-           GetWindowThreadProcessId(info.hwndMenuOwner,&pid) && p.contextPid==pid) p.keepUntil=now+650;
-        else if(now>=p.keepUntil) p.contextPid=0;
+        if(p.followingMenu()) p.keepUntil=now+650;
+        else p.endMenu();
     }
     if(corner(cursor) || (!p.concealed && p.contains(local)) || p.down!=none || p.action || p.open || p.pending>=0 || menu || menuActive)
         p.keepUntil=now+650;

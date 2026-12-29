@@ -48,6 +48,16 @@ constexpr bool travel(Rect icon,Rect cards,int x,int y,int pad,bool vertical) {
     return cards.top+cards.bottom<2*mid ? y>=cards.top-pad && y<=mid :
                                           y<=cards.bottom+pad && y>=mid;
 }
+// The dock can shrink, move or reflow while the pointer is stationary.
+// Keep the original target as well as the current icon and the route to the cards.
+constexpr bool anchored(Rect icon,Rect cards,int x,int y,int pad,bool vertical) {
+    if(icon.left>=icon.right || icon.top>=icon.bottom) return false;
+    return (x>=icon.left && x<icon.right && y>=icon.top && y<icon.bottom) ||
+           bridge(icon,cards,x,y,pad) || travel(icon,cards,x,y,pad,vertical);
+}
+constexpr bool nearPoint(int x,int y,int fromX,int fromY,int radius) {
+    return x>=fromX-radius && x<=fromX+radius && y>=fromY-radius && y<=fromY+radius;
+}
 constexpr unsigned switchDelay=360, leaveDelay=460;
 
 template<class Entries>

@@ -30,6 +30,13 @@ int main() {
     static_assert(travel(app,{-190,10,52,220},55,203,14,true));
     static_assert(travel(app,{91,10,264,220},90,21,14,true));
     static_assert(!travel(app,{91,10,264,220},28,21,14,true));
+    // Below the midpoint, the old travel check missed a stationary pointer.
+    static_assert(anchored(app,{-120,-200,340,50},55,118,8,false));
+    static_assert(anchored(app,{-120,-200,340,50},310,54,8,false));
+    static_assert(!anchored(app,{-120,-200,340,50},126,111,8,false));
+    static_assert(anchored(app,{-220,10,32,220},34,203,8,true));
+    static_assert(!anchored({},app,0,0,10,true));
+    static_assert(nearPoint(102,99,100,100,3) && !nearPoint(107,99,100,100,3));
     int tests=0;
     for(Rect work:{screen,Rect{-1920,-123,-80,930},Rect{500,-1100,1200,-40},Rect{0,0,400,240}}) {
         for(auto side:{Side::Above,Side::Below,Side::Right,Side::Left})

@@ -39,10 +39,35 @@ void testEvents(bool qt) {
         assert(m.lParam==(i==2?WM_LBUTTONDBLCLK:i==1?(qt?WM_CONTEXTMENU:WM_RBUTTONDOWN):(qt?NIN_SELECT:WM_LBUTTONDOWN)));
         if(qt && i==2) assert(PeekMessageW(&m,w,code,code,PM_REMOVE) && m.lParam==NIN_SELECT);
     }
+    assert(tray::liveOwner(w,GetCurrentProcessId()));
     DestroyWindow(w);
+    assert(!tray::liveOwner(w,GetCurrentProcessId()));
+}
+void testMenuTracking() {
+    WNDCLASSW cls{};
+    cls.hInstance=GetModuleHandleW(nullptr);cls.lpfnWndProc=DefWindowProcW;
+    cls.lpszClassName=L"Qt6QWindowPopup";
+    assert(RegisterClassW(&cls));
+    HWND menu=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"",WS_POPUP,
+        -4000,-4000,160,200,nullptr,nullptr,cls.hInstance,nullptr);
+    HWND settings=CreateWindowExW(0,cls.lpszClassName,L"Settings",WS_OVERLAPPEDWINDOW,
+        -4000,-4000,400,300,nullptr,nullptr,cls.hInstance,nullptr);
+    const auto pid=GetCurrentProcessId();
+    assert(menu && settings);
+    ShowWindow(settings,SW_SHOWNOACTIVATE);
+    assert(!tray::transientMenu(settings,pid) && !tray::transientMenu(menu,pid));
+    ShowWindow(menu,SW_SHOWNOACTIVATE);
+    RECT r{};
+    assert(GetWindowRect(menu,&r));
+    assert(tray::findMenu(pid,{r.left,r.top})==menu);
+    assert(!tray::findMenu(pid,{r.right+2000,r.bottom+2000}));
+    assert(!tray::transientMenu(menu,pid+1));
+    ShowWindow(menu,SW_HIDE);
+    assert(!tray::findMenu(pid,{r.left,r.top}) && IsWindowVisible(settings));
+    DestroyWindow(menu);DestroyWindow(settings);
 }
 int main() {
-    testEvents(true);testEvents(false);
+    testEvents(true);testEvents(false);testMenuTracking();
     RECT s{0,0,1920,1080};
     for(auto b:{RECT{0,0,1920,48},RECT{0,1032,1920,1080},RECT{0,0,48,1080},RECT{1872,0,1920,1080}}) {
         RECT work{};

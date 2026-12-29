@@ -246,13 +246,28 @@ void supplement(Job& job,lookup::Processes& running) {
         if(brand!=Product::Unknown && uniqueProduct(list,brand)>=0) {
             if(running.empty()) EnumWindows(lookup::collect,reinterpret_cast<LPARAM>(&running));
             DWORD pid{};
+            bool matched=false;
             for(const auto& [id,processInfo]:running) {
                 if(product(processInfo.image,true)!=brand) continue;
+                matched=true;
                 if(pid) {pid=0;break;}
                 pid=id;
             }
+            // Explorer may keep a named button after a process has exited.
+            if(!matched && !running.empty()) continue;
             if(pid) {
                 item.pid=pid;
+                // Qt assigns ID zero to a dedicated message window. Only
+                // attach if the shell confirms one unique live notification.
+                for(HWND w:running.at(pid).windows) {
+                    if(handler(w,0)!=Handler::Qt || !liveOwner(w,pid)) continue;
+                    NOTIFYICONIDENTIFIER ref{};
+                    ref.cbSize=sizeof(ref);ref.hWnd=w;
+                    RECT bounds{};
+                    if(FAILED(Shell_NotifyIconGetRect(&ref,&bounds))) continue;
+                    if(item.owner) {item.owner=nullptr;break;}
+                    item.owner=w;
+                }
                 item.image=running.at(pid).image;
                 SHFILEINFOW info{};
                 if(SHGetFileInfoW(item.image.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON))
@@ -283,25 +298,56 @@ bool invokeButton(Job& job,ComPtr<IUIAutomationElement> button) {
         if(!job.twice && legacy()) return true;
         return false;
 }
+// A posted message is not proof of a menu. Wait on the worker, never in
+// the dock's message loop. A cancelled gesture must not start another action.
+bool observed(Job& job,ULONGLONG wait) {
+    if(!job.context || !job.target.pid) return true;
+    const auto end=std::min(GetTickCount64()+wait,job.started+1400ULL);
+    do {
+        if(job.cancelled) return false;
+        job.popup=findMenu(job.target.pid,job.point);
+        if(job.popup || modalOwner(job.target.pid)) return true;
+        if(GetTickCount64()>=end) break;
+        Sleep(25);
+    } while(true);
+    return false;
+}
+
 bool activate(Job& job) {
-    if(job.target.owner && process(job.target.owner)!=job.target.pid) return false;
     auto& t=job.target;
+    if(t.owner && !liveOwner(t.owner,t.pid)) return false;
+    if(job.context && t.pid && !job.cancelled) {
+        if(observed(job,0)) {job.method="existing-menu";return true;}
+        if(t.owner) AllowSetForegroundWindow(t.pid);
+    }
     if(!job.cancelled && t.owner && dispatch(t.owner,t.pid,t.id,job.point,job.context,job.twice)) {
         job.method="native-posted";
-        return true;
+        if(!job.context) return true;
+        if(observed(job,475)) {job.method="native-menu";return true;}
+        job.method="native-unconfirmed";
     }
     if(!job.ambiguous && !job.cancelled) {
-        auto cached=resolve(job.target);
-        if(cached && invokeButton(job,cached)) return true;
+        auto attempt=[&](ComPtr<IUIAutomationElement> button) {
+            if(job.context && t.pid && observed(job,0)) return true;
+            if(!invokeButton(job,button)) return false;
+            if(!job.context || !t.pid) return true;
+            const bool visible=observed(job,525);
+            job.method=visible?"shell-menu":"shell-unconfirmed";
+            return visible;
+        };
+        auto cached=resolve(t);
+        if(cached && attempt(cached)) return true;
+        // Never repeat a UIA request already accepted by Explorer.
+        if(job.context && std::string_view(job.method)=="shell-unconfirmed") return false;
         if(!job.context && !job.twice && frames::restore(job)) return true;
         if(job.cancelled) return false;
         auto list=buttons();
-        int index=uniqueIndex(list,job.target.name);
-        if(index<0 && job.allowAlias) index=uniqueProduct(list,product(job.target.name));
-        if(index>=0 && invokeButton(job,list[index].element)) return true;
+        int index=uniqueIndex(list,t.name);
+        if(index<0 && job.allowAlias) index=uniqueProduct(list,product(t.name));
+        if(index>=0 && attempt(list[index].element)) return true;
         if(!job.twice) return false;
     }
-    return !job.context && frames::restore(job);
+    return !job.context && !job.cancelled && frames::restore(job);
 }
 void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
     std::unique_ptr<std::shared_ptr<Job>> holder(static_cast<std::shared_ptr<Job>*>(context));
@@ -331,6 +377,7 @@ void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
 }
 } // namespace
 void submit(const std::shared_ptr<Job>& job) {
+    if(!job->started) job->started=GetTickCount64();
     auto holder=new(std::nothrow) std::shared_ptr<Job>(job);
     if(!holder || !TrySubmitThreadpoolCallback(run,holder,nullptr)) {
         delete holder;
