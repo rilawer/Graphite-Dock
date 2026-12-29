@@ -6,10 +6,15 @@
 // Only the disposable hosted Windows runner exercises SPI_SETWORKAREA.
 // No taskbar window is hidden and no profile setting is persisted.
 using taskbar::WorkArea;
+void logRect(const char* stage,RECT r) {
+    std::cerr<<stage<<" ["<<r.left<<","<<r.top<<","<<r.right<<","<<r.bottom<<"]"<<std::endl;
+}
 bool checkRestore(HWND bar) {
     RECT screen{},saved{};
     if(!WorkArea::current(screen,saved)) return false;
     struct Restore { RECT rect; ~Restore(){ WorkArea::publish(rect); } } restore{saved};
+    logRect("monitor",screen);
+    logRect("saved",saved);
     for(int edge=0;edge<4;++edge) {
         RECT before=screen;
         switch(edge) {
@@ -18,15 +23,28 @@ bool checkRestore(HWND bar) {
         case 2:before.left+=48;break;
         default:before.right-=48;
         }
-        if(!WorkArea::publish(before)) return false;
+        logRect("setting",before);
+        // Set up the synthetic inset without notifying the real Explorer
+        // taskbar that another shell has claimed its edge.
+        if(!SystemParametersInfoW(SPI_SETWORKAREA,0,&before,0)) {
+            std::cerr<<"SPI_SETWORKAREA error "<<GetLastError()<<std::endl;
+            return false;
+        }
         WorkArea guard;
         guard.capture(bar);
+        logRect("captured",guard.original);
+        logRect("base",guard.base);
         if(!guard.captured || !EqualRect(&guard.original,&before)) return false;
         guard.sync(GetCurrentProcessId());
         RECT monitor{},now{};
-        if(!WorkArea::current(monitor,now) || !EqualRect(&now,&screen)) return false;
+        std::cerr<<"sync "<<guard.previous<<" owned="<<guard.owned<<std::endl;
+        if(!WorkArea::current(monitor,now)) return false;
+        logRect("released",now);
+        if(!EqualRect(&now,&screen)) return false;
         guard.restore();
-        if(!WorkArea::current(monitor,now) || !EqualRect(&now,&before)) return false;
+        if(!WorkArea::current(monitor,now)) return false;
+        logRect("restored",now);
+        if(!EqualRect(&now,&before)) return false;
     }
     return true;
 }
@@ -64,7 +82,8 @@ int main() {
     RECT screen{},before{},after{};
     assert(dock && bar && WorkArea::current(screen,before));
     const bool restored=checkRestore(bar);
-    assert(restored && WorkArea::current(screen,after) && EqualRect(&before,&after));
+    const bool reset=WorkArea::current(screen,after) && EqualRect(&before,&after);
+    logRect("final",after);
     // Exercise a live, owned Win32 popup without invoking any shell item.
     ShowWindow(dock,SW_SHOWNOACTIVATE);
     HMENU menu=CreatePopupMenu();
@@ -77,6 +96,8 @@ int main() {
     KillTimer(dock,5);
     DestroyMenu(menu);
     DestroyWindow(dock);DestroyWindow(bar);
+    std::cerr<<"menu located="<<located<<" moved="<<moved<<std::endl;
     assert(located && moved);
+    assert(restored && reset);
     std::cout<<"Four work areas reclaimed and restored; native menu moved above test icon.\n";
 }
