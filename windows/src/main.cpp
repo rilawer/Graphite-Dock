@@ -1946,6 +1946,28 @@ static bool AdvanceWindowPreviewAnimation() {
     return g_previewAnimationRunning;
 }
 
+static void RefreshPreviewSurfaces() {
+    bool visualContentChanged = false;
+    for (auto& card : g_previewCards) {
+        const std::wstring currentTitle = GetWindowCaption(card.sourceWindow);
+        if (currentTitle != card.title) {
+            card.title = currentTitle;
+            visualContentChanged = true;
+        }
+        const RECT fittedThumbnail = FitThumbnailRect(card.sourceWindow, card.thumbnailBounds,card.thumbnail);
+        if (!SameRect(fittedThumbnail, card.thumbnailRect)) {
+            card.thumbnailRect = fittedThumbnail;
+            if (!UpdatePreviewThumbnailProperties(card) && card.thumbnail) {
+                DwmUnregisterThumbnail(card.thumbnail);
+                card.thumbnail = nullptr;
+            }
+            visualContentChanged = true;
+        }
+    }
+    if (!IsWindowVisible(g_previewHwnd)) ShowWindow(g_previewHwnd, SW_SHOWNOACTIVATE);
+    if (visualContentChanged) InvalidateRect(g_previewHwnd, nullptr, TRUE);
+}
+
 static void ShowWindowPreviewForItem(DockItem& item) {
     PruneItemWindows(item);
     if (item.windows.empty()) {
@@ -1953,25 +1975,7 @@ static void ShowWindowPreviewForItem(DockItem& item) {
         return;
     }
     if (PreviewCardsMatch(item)) {
-        bool visualContentChanged = false;
-        for (auto& card : g_previewCards) {
-            const std::wstring currentTitle = GetWindowCaption(card.sourceWindow);
-            if (currentTitle != card.title) {
-                card.title = currentTitle;
-                visualContentChanged = true;
-            }
-            const RECT fittedThumbnail = FitThumbnailRect(card.sourceWindow, card.thumbnailBounds,card.thumbnail);
-            if (!SameRect(fittedThumbnail, card.thumbnailRect)) {
-                card.thumbnailRect = fittedThumbnail;
-                if (!UpdatePreviewThumbnailProperties(card) && card.thumbnail) {
-                    DwmUnregisterThumbnail(card.thumbnail);
-                    card.thumbnail = nullptr;
-                }
-                visualContentChanged = true;
-            }
-        }
-        if (!IsWindowVisible(g_previewHwnd)) ShowWindow(g_previewHwnd, SW_SHOWNOACTIVATE);
-        if (visualContentChanged) InvalidateRect(g_previewHwnd, nullptr, TRUE);
+        RefreshPreviewSurfaces();
         return;
     }
     BuildWindowPreview(item);
@@ -2176,9 +2180,17 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
             [](const auto& c){return !IsWindowVisible(c.sourceWindow);})) {
             auto group=std::find_if(g_items.begin(),g_items.end(),
                 [](const DockItem& i){return i.id==g_previewItemId;});
-            if(group!=g_items.end() && !CollectPreviewableWindows(*group).empty())
+            if(group!=g_items.end() && !CollectPreviewableWindows(*group).empty()) {
                 ShowWindowPreviewForItem(*group);
-            return;
+                return;
+            }
+        } else {
+            // Titles and source aspect ratios may change even while pinned.
+            static ULONGLONG refreshed{};
+            if(now-refreshed>=500) {
+                refreshed=now;
+                RefreshPreviewSurfaces();
+            }
         }
         if(g_pickerPinned) return;
     }
@@ -4333,9 +4345,11 @@ static void MoveDockWindowToProgress() {
     const RECT target = InterpolateDockRect(g_dockVisibleWindowRect,
                                             g_dockHiddenWindowRect,
                                             g_dockVisibilityProgress);
+    // A work-area broadcast must not promote the dock over its own picker.
+    const UINT preserveOrder=g_previewHwnd ? SWP_NOZORDER : 0;
     SetWindowPos(g_hwnd, HWND_TOPMOST, target.left, target.top,
                  target.right - target.left, target.bottom - target.top,
-                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
+                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | preserveOrder);
 }
 
 static void LayoutWindow() {
