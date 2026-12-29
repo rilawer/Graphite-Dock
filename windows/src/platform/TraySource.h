@@ -1,11 +1,24 @@
 #pragma once
 #include <windows.h>
+#include <cwchar>
 #include <memory>
 #include <atomic>
 #include <vector>
 #include <string>
 
 namespace tray {
+#ifdef GRAPHITE_SHELL_TEST
+inline HWND testFlyout{};
+#endif
+inline DWORD explorerPid() {
+#ifdef GRAPHITE_SHELL_TEST
+    return GetCurrentProcessId();
+#else
+    DWORD pid{};
+    if(auto w=GetShellWindow()) GetWindowThreadProcessId(w,&pid);
+    return pid;
+#endif
+}
 struct Endpoint;
 struct Item {
     std::shared_ptr<Endpoint> endpoint;
@@ -15,7 +28,7 @@ struct Item {
     DWORD pid{};
     UINT id{};
     GUID guid{};
-    bool promoted{},self{},supplemental{};
+    bool promoted{},self{},supplemental{},guidHost{};
     unsigned long long fingerprint{};
 };
 struct MenuTargets {
@@ -31,6 +44,21 @@ struct Job {
     unsigned keys{},matches{},probes{};
     size_t original{},accessible{};
     Item target;
+    std::shared_ptr<Endpoint> chevron;
+    unsigned bridges{},overflowButtons{},expandedButtons{};
+    const char* expansion="none";
+    std::atomic<HWND> openedFlyout{};
+    void dismissFlyout() {
+        HWND w=openedFlyout.exchange(nullptr);
+        if(!w) return;
+        DWORD pid{};
+        const DWORD shell=explorerPid();
+        GetWindowThreadProcessId(w,&pid);
+        wchar_t cls[96]{};
+        if(shell && shell==pid && GetClassNameW(w,cls,96) &&
+           (!wcscmp(cls,L"TopLevelWindowForOverflowXamlIsland") || !wcscmp(cls,L"NotifyIconOverflowWindow")))
+            ShowWindowAsync(w,SW_HIDE);
+    }
     POINT point{};
     HWND remembered{},popup{};
     DWORD menuPid{},postError{},resolvedPid{};

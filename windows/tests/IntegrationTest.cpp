@@ -2,6 +2,7 @@
 #include "platform/TraySource.h"
 #include <cassert>
 #include "platform/TrayEvents.h"
+#include "platform/TrayLookup.h"
 #include <iostream>
 
 bool activateFrame(HWND hwnd,DWORD pid,bool remembered=true,bool twice=false) {
@@ -107,8 +108,71 @@ void testDelayedMenu() {
     assert(!tray::probeMenu(targets,{100,100}));
     DestroyWindow(menu);DestroyWindow(host);
 }
+void testDiscordGuid() {
+    auto instance=GetModuleHandleW(nullptr);
+    HWND host=CreateWindowExW(0,L"Electron_NotifyIconHostWindow",L"",WS_POPUP,
+        0,0,0,0,nullptr,nullptr,instance,nullptr);
+    HWND worker=CreateWindowExW(0,L"STATIC",L"",WS_POPUP,0,0,0,0,nullptr,nullptr,instance,nullptr);
+    const auto pid=GetCurrentProcessId();
+    tray::Item discord;
+    discord.supplemental=true;discord.guid.Data1=42;discord.image=L"C:/Example/Discord.exe";
+    discord.pid=pid+1;
+    tray::lookup::Processes running{{pid,{discord.image,{worker,host}}},{pid+1,{discord.image,{}}}};
+    assert(host && worker);
+    auto duplicate=discord;
+    assert(!tray::lookup::bindGuidHost(duplicate,running,{discord,duplicate}));
+    assert(tray::lookup::bindGuidHost(discord,running,{discord}));
+    assert(discord.owner==host && discord.pid==pid && discord.id==3 && discord.guidHost);
+    assert(tray::dispatch(discord.owner,discord.pid,discord.id,{},true,false));
+    MSG msg{};
+    assert(PeekMessageW(&msg,host,WM_APP+1,WM_APP+1,PM_REMOVE));
+    assert(msg.wParam==3 && msg.lParam==WM_RBUTTONDOWN);
+    duplicate.id=17;
+    assert(tray::lookup::bindGuidHost(duplicate,running,{duplicate}) && duplicate.id==17);
+    DestroyWindow(host);DestroyWindow(worker);
+}
+
+// Expose the test button only when the flyout opens. The shell adapter
+// is restricted to this process, so CI cannot click a real tray icon.
+void testEmptyTray() {
+    auto instance=GetModuleHandleW(nullptr);
+    WNDCLASSW cls{};
+    cls.hInstance=instance;cls.lpfnWndProc=DefWindowProcW;
+    cls.lpszClassName=L"TopLevelWindowForOverflowXamlIsland";
+    assert(RegisterClassW(&cls));
+    HWND root=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"",WS_POPUP,
+        -4000,-4000,300,220,nullptr,nullptr,instance,nullptr);
+    cls.lpszClassName=L"Windows.UI.Composition.DesktopWindowContentBridge";
+    assert(RegisterClassW(&cls));
+    HWND bridge=CreateWindowExW(0,cls.lpszClassName,L"",WS_CHILD|WS_VISIBLE,
+        0,0,300,220,root,nullptr,instance,nullptr);
+    assert(root && bridge);
+    tray::testFlyout=root;
+    auto job=std::make_shared<tray::Job>();
+    job->target.owner=root;job->target.id=1;job->target.pid=GetCurrentProcessId();
+    job->target.name=L"Steam — синхронизация";
+    job->point={-4000,-4000};job->context=job->action=job->allowAlias=true;
+    tray::submit(job);
+    auto end=GetTickCount64()+6000;
+    HWND button{};
+    while((!job->ready || IsWindowVisible(root)) && GetTickCount64()<end) {
+        MSG m{};
+        while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&m);
+        if(!button && IsWindowVisible(root)) {
+            button=CreateWindowExW(0,L"BUTTON",L"Steam",WS_CHILD|WS_VISIBLE,
+                12,12,100,36,bridge,nullptr,instance,nullptr);
+            assert(button);
+        }
+        Sleep(3);
+    }
+    assert(job->ready && button && !IsWindowVisible(root));
+    assert(job->accessible==0 && job->bridges && job->expandedButtons==1);
+    assert(job->freshAttempt && job->aliasMatch && job->menuResult!=E_PENDING);
+    tray::testFlyout=nullptr;
+    DestroyWindow(root);
+}
 int main() {
-    testEvents(true);testEvents(false);testMenuTracking();testDelayedMenu();
+    testEvents(true);testEvents(false);testMenuTracking();testDelayedMenu();testDiscordGuid();testEmptyTray();
     RECT s{0,0,1920,1080};
     for(auto b:{RECT{0,0,1920,48},RECT{0,1032,1920,1080},RECT{0,0,48,1080},RECT{1872,0,1920,1080}}) {
         RECT work{};

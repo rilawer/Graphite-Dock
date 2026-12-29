@@ -93,6 +93,37 @@ inline bool attachHost(Item& item,const Processes& running,Product brand) {
     item.owner=candidate.owner;item.id=candidate.id;item.pid=candidate.pid;item.image=candidate.image;
     return true;
 }
+// A GUID lookup verifies the icon, but says nothing about which of the
+// matching renderer processes handles it. Bind only a unique framework
+// host in this exact executable, and only for one live registration.
+inline bool bindGuidHost(Item& item,const Processes& running,const std::vector<Item>& icons) {
+    if(item.guid==GUID_NULL || !item.supplemental || item.owner || item.image.empty()) return false;
+    if(std::count_if(icons.begin(),icons.end(),[&](const Item& other) {
+        return !_wcsicmp(other.image.c_str(),item.image.c_str());
+    })!=1) return false;
+    HWND host{};
+    DWORD ownerPid{};
+    Handler kind=Handler::Other;
+    for(const auto& [pid,app]:running) {
+        if(_wcsicmp(item.image.c_str(),app.image.c_str())) continue;
+        for(auto window:app.windows) {
+            auto current=handler(window,0);
+            if(current==Handler::Other || !liveOwner(window,pid)) continue;
+            if(host && host!=window) return false;
+            host=window;ownerPid=pid;kind=current;
+        }
+    }
+    if(!host || (kind==Handler::Qt && item.id)) return false;
+    // Windows resolves a GUID independently of the numeric callback ID.
+    // Use a recorded ID when available. For a single Discord GUID without
+    // a UID try Electron's first icon only; other IDs are never enumerated.
+    if(kind==Handler::Electron && !item.id) {
+        if(product(item.image,true)!=Product::Discord) return false;
+        item.id=3;
+    }
+    item.owner=host;item.pid=ownerPid;item.guidHost=true;
+    return true;
+}
 // History alone never qualifies an icon. Require a live process AND a positive
 // shell lookup for the exact GUID or owner window / notification ID.
 inline void append(Job& job,Processes& running) {
@@ -118,7 +149,7 @@ inline void append(Job& job,Processes& running) {
         auto guid=k.text(L"IconGuid");
         if(!guid.empty() && FAILED(CLSIDFromString(guid.c_str(),&ref.guidItem))) ref.guidItem={};
         DWORD uid{};
-        if(ref.guidItem==GUID_NULL && !k.number(L"UID",uid)) continue;
+        if(!k.number(L"UID",uid) && ref.guidItem==GUID_NULL) continue;
         if(ref.guidItem==GUID_NULL) ref.uID=uid;
         for(auto& [pid,app]:running) {
             if(_wcsicmp(path.c_str(),app.image.c_str())) continue;
@@ -143,7 +174,7 @@ inline void append(Job& job,Processes& running) {
             item.supplemental=true;
             item.image=app.image;item.guid=ref.guidItem;
             item.owner=ref.hWnd;
-            item.id=ref.uID;
+            item.id=uid;
             item.pid=pid;
             DWORD flag{};
             item.promoted=k.number(L"IsPromoted",flag) && flag!=0;
@@ -160,5 +191,6 @@ inline void append(Job& job,Processes& running) {
             break;
         }
     }
+    for(auto& item:job.items) bindGuidHost(item,running,job.items);
 }
 }

@@ -66,6 +66,7 @@ struct Panel {
     std::vector<Item> items;
     std::vector<Cell> cells;
     std::shared_ptr<Job> scan,action;
+    std::shared_ptr<Endpoint> chevron;
     ULONGLONG refreshAt{},deadline{};
     int hot=none,down=none,page{},dpi=96;
     bool open{},tip{},initial{};
@@ -442,6 +443,7 @@ struct Panel {
             action->action=true;
             action->context=right;action->twice=twice;
             action->target=items[key];
+            action->chevron=chevron;
             GetCursorPos(&action->point);
             action->ambiguous=ambiguous;
             const auto brand=identity(action->target);
@@ -483,6 +485,7 @@ struct Panel {
         if(!aborted && !action->ready && now<deadline) return;
         KillTimer(window,resultTimer);
         action->cancelled=true;
+        action->dismissFlyout();
         auto completed=std::move(action);
         const bool ready=completed->ready.load();
         // A provider can block inside ShowContextMenu until the menu closes.
@@ -505,6 +508,7 @@ struct Panel {
             out<<"tray action="<<(completed->context?"menu":"open")<<" pid="<<t.pid
                <<" app="<<productName(identity(t))<<" handler="<<(ready?completed->route:handlerName(handler(t.owner,t.id)))
                <<" elapsed_ms="<<now-completed->started<<" success="<<(ok && !aborted)
+               <<" guid="<<(t.guid!=GUID_NULL)<<" guid_host="<<t.guidHost
                <<" owner="<<bool(t.owner)<<" id="<<t.id<<" cached="<<bool(t.endpoint)
                <<" method="<<(aborted?"cancelled":ok && (!ready || !completed->success)?"observed-on-return":
                                     ready?completed->method:"timeout")
@@ -516,7 +520,9 @@ struct Panel {
                    <<" posted="<<completed->nativeSent<<" post_error="<<completed->postError
                    <<" cache_call="<<completed->cachedAttempt<<" fresh_call="<<completed->freshAttempt
                    <<" alias="<<completed->aliasMatch<<" rect="<<completed->boundsMatch
-                   <<" buttons="<<completed->accessible<<" uia=0x"<<std::hex<<static_cast<unsigned long>(completed->menuResult);
+                   <<" buttons="<<completed->accessible<<" bridges="<<completed->bridges
+                   <<" overflow="<<completed->overflowButtons<<" expand="<<completed->expansion
+                   <<" expanded_buttons="<<completed->expandedButtons<<" uia=0x"<<std::hex<<static_cast<unsigned long>(completed->menuResult);
             }
             out<<"\n";
         } catch(...) {}
@@ -588,6 +594,7 @@ struct Panel {
             diagnose(*scan,initial);
             initial=false;
             if(scan->success) {
+                if(scan->chevron) chevron=scan->chevron;
                 auto oldItems=std::move(items);
                 items=std::move(scan->items);
                 std::erase_if(items,expired);
@@ -632,7 +639,8 @@ struct Panel {
         blurBar.destroy();blurGrid.destroy();
         clearHover();
         if(scan) scan->cancelled=true;
-        if(action) action->cancelled=true;
+        if(action) {action->cancelled=true;action->dismissFlyout();}
+        chevron.reset();
         action.reset();scan.reset();
         items.clear();cells.clear();
         devices.reset();painter={};buffer.reset();deviceAt=0;visible=0;dragging=false;

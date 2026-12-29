@@ -122,62 +122,173 @@ struct Button {
     std::wstring name;
     ComPtr<IUIAutomationElement> element;
 };
-std::vector<Button> buttons() {
+std::shared_ptr<Endpoint> retain(const Button& button);
+
+bool isChevron(IUIAutomationElement* element) {
+    BSTR cls{},id{};
+    element->get_CurrentClassName(&cls);
+    element->get_CurrentAutomationId(&id);
+    const std::wstring_view c=cls?cls:L"",a=id?id:L"";
+    const bool match=c==L"SystemTray.ChevronIconView" || c==L"ChevronIconView" ||
+        a==L"SystemTrayChevron" || a==L"ChevronButton" || a==L"SystemTrayChevronIcon";
+    SysFreeString(cls);SysFreeString(id);
+    return match;
+}
+HWND overflowWindow(DWORD shell) {
+#ifdef GRAPHITE_SHELL_TEST
+    return process(testFlyout)==shell?testFlyout:nullptr;
+#else
+    for(auto cls:{L"TopLevelWindowForOverflowXamlIsland",L"NotifyIconOverflowWindow"}) {
+        HWND w=FindWindowW(cls,nullptr);
+        if(shell && process(w)==shell) return w;
+    }
+    return nullptr;
+#endif
+}
+std::vector<Button> buttons(Job& job,bool overflowOnly=false) {
     std::vector<Button> result;
-    auto shell=process(GetShellWindow());
-    if(!shell) return {};
+    const auto shell=explorerPid();
+    if(!shell || job.cancelled) return {};
     ComPtr<IUIAutomation> automation;
     if(FAILED(CoCreateInstance(__uuidof(CUIAutomation),nullptr,CLSCTX_INPROC_SERVER,
              IID_PPV_ARGS(automation.GetAddressOf())))) return {};
-    auto property=[&](PROPERTYID id,LPCWSTR text) {
-        ComPtr<IUIAutomationCondition> condition;
+    using Condition=ComPtr<IUIAutomationCondition>;
+    auto add=[&](Condition& condition,PROPERTYID id,LPCWSTR text) {
         VARIANT value{};
-        value.vt=VT_BSTR;
-        value.bstrVal=SysAllocString(text);
-        if(value.bstrVal) automation->CreatePropertyCondition(id,value,&condition);
+        if(text) {value.vt=VT_BSTR;value.bstrVal=SysAllocString(text);}
+        else {value.vt=VT_I4;value.lVal=UIA_ButtonControlTypeId;}
+        Condition one,both;
+        const auto hr=automation->CreatePropertyCondition(id,value,&one);
         VariantClear(&value);
-        return condition;
+        if(FAILED(hr) || !one) return;
+        if(!condition) condition=one;
+        else if(SUCCEEDED(automation->CreateOrCondition(condition.Get(),one.Get(),&both))) condition=both;
     };
-    auto byId=property(UIA_AutomationIdPropertyId,L"NotifyItemIcon");
-    auto byClass=property(UIA_ClassNamePropertyId,L"SystemTray.NotifyIconView");
-    auto shortClass=property(UIA_ClassNamePropertyId,L"NotifyIconView");
-    ComPtr<IUIAutomationCondition> both;
-    if(byClass && shortClass && SUCCEEDED(automation->CreateOrCondition(byClass.Get(),shortClass.Get(),&both)))
-        byClass=both;
-    ComPtr<IUIAutomationCondition> match;
-    if(!byId || !byClass || FAILED(automation->CreateOrCondition(byId.Get(),byClass.Get(),&match)))
-        return {};
-    for(auto cls:{L"Shell_TrayWnd",L"TopLevelWindowForOverflowXamlIsland",L"NotifyIconOverflowWindow"}) {
-        HWND root=FindWindowW(cls,nullptr);
-        if(process(root)!=shell) continue;
+    Condition icons;
+    add(icons,UIA_AutomationIdPropertyId,L"NotifyItemIcon");
+    for(auto c:{L"SystemTray.NotifyIconView",L"NotifyIconView",L"SystemTray.NotificationIconView"})
+        add(icons,UIA_ClassNamePropertyId,c);
+    Condition overflow=icons,bar=icons;
+    add(overflow,UIA_ControlTypePropertyId,nullptr);
+    for(auto c:{L"SystemTray.ChevronIconView",L"ChevronIconView"}) add(bar,UIA_ClassNamePropertyId,c);
+    for(auto id:{L"SystemTrayChevron",L"ChevronButton",L"SystemTrayChevronIcon"})
+        add(bar,UIA_AutomationIdPropertyId,id);
+    if(!bar || !overflow) return {};
+    auto collect=[&](HWND window,bool flyout,bool bridge) {
+        if(job.cancelled || process(window)!=shell) return;
         ComPtr<IUIAutomationElement> node;
-        if(FAILED(automation->ElementFromHandle(root,&node)) || !node) continue;
-        ComPtr<IUIAutomationElementArray> list;
-        if(FAILED(node->FindAll(TreeScope_Descendants,match.Get(),&list)) || !list) continue;
-        int n{};
-        list->get_Length(&n);
-        for(int i=0;i<n;++i) {
-            ComPtr<IUIAutomationElement> entry;
-            if(FAILED(list->GetElement(i,&entry)) || !entry) continue;
-            BSTR text{};
-            if(FAILED(entry->get_CurrentName(&text)) || !text) continue;
-            auto name=clean(text);
-            SysFreeString(text);
-            int owner{};
-            if(name.empty() || name==L"Graphite Dock" ||
-               FAILED(entry->get_CurrentProcessId(&owner)) || DWORD(owner)!=shell) continue;
-            // Windows can expose the same button through two different roots.
-            // Compare actual elements, never merge two icons just by name.
-            bool duplicate=std::any_of(result.begin(),result.end(),[&](const Button& old) {
-                BOOL same{};
-                return old.name==name && SUCCEEDED(automation->CompareElements(
-                    old.element.Get(),entry.Get(),&same)) && same;
-            });
-            if(!duplicate) result.push_back({std::move(name),std::move(entry)});
+        if(FAILED(automation->ElementFromHandle(window,&node)) || !node) return;
+        if(bridge) ++job.bridges;
+        auto read=[&](TreeScope scope,IUIAutomationCondition* condition) {
+            ComPtr<IUIAutomationElementArray> list;
+            if(FAILED(node->FindAll(scope,condition,&list)) || !list) return;
+            int n{};
+            list->get_Length(&n);
+            for(int i=0;i<n && !job.cancelled;++i) {
+                ComPtr<IUIAutomationElement> entry;
+                if(FAILED(list->GetElement(i,&entry)) || !entry) continue;
+                int owner{};
+                if(FAILED(entry->get_CurrentProcessId(&owner)) || DWORD(owner)!=shell) continue;
+                if(!flyout && isChevron(entry.Get())) {
+                    if(!job.chevron || job.chevron->shell!=shell) job.chevron=retain({L"",entry});
+                    continue;
+                }
+                BSTR text{};
+                entry->get_CurrentName(&text);
+                if(flyout && (!text || !*text)) {
+                    SysFreeString(text);text=nullptr;
+                    entry->get_CurrentHelpText(&text);
+                }
+                if(!text) continue;
+                auto name=clean(text);
+                SysFreeString(text);
+                if(name.empty() || name==L"Graphite Dock") continue;
+                bool duplicate=std::any_of(result.begin(),result.end(),[&](const Button& old) {
+                    BOOL same{};
+                    return old.name==name && SUCCEEDED(automation->CompareElements(
+                        old.element.Get(),entry.Get(),&same)) && same;
+                });
+                if(duplicate) continue;
+                if(flyout) ++job.overflowButtons;
+                result.push_back({std::move(name),std::move(entry)});
+            }
+        };
+        auto before=result.size();
+        read(TreeScope_Descendants,flyout?overflow.Get():bar.Get());
+        if(flyout && bridge && result.size()==before && before==0) {
+            Condition all;
+            if(SUCCEEDED(automation->CreateTrueCondition(&all)) && all)
+                read(TreeScope_Children,all.Get());
         }
-    }
+    };
+    // A hidden XAML island can have an empty accessibility tree at its
+    // top-level HWND but still expose controls through its content bridge.
+    auto visit=[&](HWND root,bool flyout) {
+        if(!root || process(root)!=shell) return;
+        std::vector<HWND> bridges;
+        EnumChildWindows(root,[](HWND child,LPARAM param)->BOOL {
+            wchar_t name[128]{};
+            GetClassNameW(child,name,128);
+            if(!wcscmp(name,L"Windows.UI.Composition.DesktopWindowContentBridge") ||
+               !wcscmp(name,L"Windows.UI.Input.InputSite.WindowClass") ||
+               !wcscmp(name,L"DesktopWindowXamlSource")) {
+                try {reinterpret_cast<std::vector<HWND>*>(param)->push_back(child);}
+                catch(...) {return FALSE;}
+            }
+            return TRUE;
+        },reinterpret_cast<LPARAM>(&bridges));
+        auto before=result.size();
+        for(HWND w:bridges) collect(w,flyout,true);
+        if(result.size()==before || (!flyout && !job.chevron)) collect(root,flyout,false);
+    };
+    visit(overflowWindow(shell),true);
+#ifndef GRAPHITE_SHELL_TEST
+    if(!overflowOnly) visit(FindWindowW(L"Shell_TrayWnd",nullptr),false);
+#endif
     return result;
 }
+// Only an explicit context request may materialize an absent Explorer
+// button. Leave a flyout opened by the user alone. Never reveal Shell_TrayWnd.
+struct FlyoutSession {
+    Job& job;
+    ~FlyoutSession() {job.dismissFlyout();}
+    bool open() {
+        const DWORD shell=explorerPid();
+        if(!shell || job.cancelled) return false;
+        HWND w=overflowWindow(shell);
+        if(w && IsWindowVisible(w)) {job.expansion="already-visible";return true;}
+        if(!w && job.chevron && job.chevron->shell==shell) {
+            auto& link=job.chevron;
+            ComPtr<IUIAutomationElement> element;
+            int pid{};
+            if(SUCCEEDED(link->table->GetInterfaceFromGlobal(link->cookie,IID_PPV_ARGS(element.GetAddressOf()))) &&
+               element && SUCCEEDED(element->get_CurrentProcessId(&pid)) && DWORD(pid)==shell && isChevron(element.Get())) {
+                ComPtr<IUIAutomationInvokePattern> invoke;
+                ComPtr<IUIAutomationTogglePattern> toggle;
+                HRESULT hr=E_NOINTERFACE;
+                if(SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(invoke.GetAddressOf()))) &&
+                   invoke && !job.cancelled) hr=invoke->Invoke();
+                else if(SUCCEEDED(element->GetCurrentPatternAs(UIA_TogglePatternId,IID_PPV_ARGS(toggle.GetAddressOf()))) &&
+                        toggle && !job.cancelled) hr=toggle->Toggle();
+                if(SUCCEEDED(hr)) {
+                    job.expansion="chevron";
+                    for(int i=0;i<20 && !w;++i) {Sleep(15);w=overflowWindow(shell);}
+                    if(w) job.openedFlyout=w;
+                } else job.expansion="chevron-failed";
+            }
+        }
+        if(!w) {if(!job.chevron) job.expansion="no-flyout";return false;}
+        if(job.cancelled) return false;
+        if(!IsWindowVisible(w)) {
+            if(!liveOwner(w,shell) || !ShowWindowAsync(w,SW_SHOWNOACTIVATE)) {
+                job.expansion="show-failed";return false;
+            }
+            job.openedFlyout=w;
+            job.expansion="show";
+        }
+        return !job.cancelled;
+    }
+};
 // Hash the actual imagery in the worker, not the transient HICON value.
 // Reuse the texture when Explorer replaces a handle with identical pixels.
 unsigned long long fingerprint(HICON icon) {
@@ -204,7 +315,7 @@ unsigned long long fingerprint(HICON icon) {
 }
 std::shared_ptr<Endpoint> retain(const Button& button) {
     auto link=std::make_shared<Endpoint>();
-    link->shell=process(GetShellWindow());
+    link->shell=explorerPid();
     link->name=button.name;
     if(!link->shell || FAILED(CoCreateInstance(CLSID_StdGlobalInterfaceTable,nullptr,CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(link->table.GetAddressOf()))) ||
@@ -214,7 +325,7 @@ std::shared_ptr<Endpoint> retain(const Button& button) {
 }
 ComPtr<IUIAutomationElement> resolve(const Item& item,bool unique) {
     auto& link=item.endpoint;
-    if(!link || process(GetShellWindow())!=link->shell) return {};
+    if(!link || explorerPid()!=link->shell) return {};
     ComPtr<IUIAutomationElement> button;
     if(FAILED(link->table->GetInterfaceFromGlobal(link->cookie,IID_PPV_ARGS(button.GetAddressOf()))) || !button) return {};
     int owner{};
@@ -229,7 +340,7 @@ ComPtr<IUIAutomationElement> resolve(const Item& item,bool unique) {
 void supplement(Job& job,lookup::Processes& running) {
     // The accessible tree sometimes exposes a live icon missing from the
     // notification snapshot. Keep its exact button name for the action.
-    auto list=buttons();
+    auto list=buttons(job);
     job.accessible=list.size();
     for(const auto& button:list) {
         if(job.cancelled) break;
@@ -444,12 +555,36 @@ bool activate(Job& job) {
         if(!job.context && !job.twice && frames::restore(job)) return true;
         if(stopped()) return false;
         job.stage="search";
-        auto list=buttons();
+        auto list=buttons(job);
         job.accessible=list.size();
         if(stopped()) return false;
         int index=matchButton(job,list,watch);
         if(index>=0 && attempt(list[index].element,false)) return true;
-        if(index<0 && !job.nativeSent && !job.cachedAttempt) job.method="no-button";
+        if(job.context && !stopped() && job.menuResult!=S_OK && !job.nativeSent) {
+            job.stage="overflow";
+            FlyoutSession flyout{job};
+            if(flyout.open()) {
+                for(int pass=0;pass<5 && !stopped();++pass) {
+                    Sleep(pass?55:25);
+                    if(stopped()) break;
+                    auto expanded=buttons(job,true);
+                    job.expandedButtons=expanded.size();
+                    int slot=matchButton(job,expanded,watch);
+                    if(slot<0) continue;
+                    // Close the temporary flyout as soon as the shell accepts
+                    // the action. The external menu owns its own lifetime.
+                    if(stopped() || watch.observed(0)) return job.menuPid!=0;
+                    job.freshAttempt=true;
+                    if(!invokeButton(job,expanded[slot].element)) break;
+                    job.dismissFlyout();
+                    job.stage="wait-overflow";
+                    if(!t.pid || watch.observed(1050)) {job.method="overflow-menu";return true;}
+                    job.method="overflow-unconfirmed";
+                    return false;
+                }
+            }
+        }
+        if(index<0 && !job.nativeSent && !job.cachedAttempt && !job.freshAttempt) job.method="no-button";
         if(!job.twice) return false;
     }
     return !job.context && !job.cancelled && frames::restore(job);
