@@ -90,9 +90,9 @@ inline bool staleFrame(RECT frame,RECT visible,RECT screen,RECT oldWork,int dpi,
         if(gap[i]>=-limit && gap[i]<=2) continue;
         if(edge>=0 || gap[i]<3 || gap[i]>std::min(screen.right-screen.left,screen.bottom-screen.top)/3)
             return false;
-        auto near=[&](LONG expected){return expected>2 && std::abs(expected-gap[i])<=2;};
-        if(!near(old[i]) && !near(thickness) && !near(MulDiv(48,dpi,96)) &&
-           !near(MulDiv(40,dpi,96)) && !near(48) && !near(40)) return false;
+        auto matchesGap=[&](LONG expected){return expected>2 && std::abs(expected-gap[i])<=2;};
+        if(!matchesGap(old[i]) && !matchesGap(thickness) && !matchesGap(MulDiv(48,dpi,96)) &&
+           !matchesGap(MulDiv(40,dpi,96)) && !matchesGap(48) && !matchesGap(40)) return false;
         edge=i;
     }
     if(edge<0) return false;
@@ -131,7 +131,7 @@ struct WorkArea {
     }
     HWND taskbar{},adjusted{};
     RECT adjustedBounds{},capturedBar{};
-    ULONGLONG adjustedAt{};
+    ULONGLONG adjustedAt{},publishedAt{};
     unsigned attempts{};
     bool pendingFrame{};
     static RECT shellBounds(HWND shell) {
@@ -232,6 +232,9 @@ struct WorkArea {
             if(!code && EqualRect(&target,&screen)) checkFrame(now,target,GetDpiForWindow(dock));
             return;
         }
+        const auto tick=GetTickCount64();
+        if(owned && EqualRect(&last,&target) && tick-publishedAt<750) return;
+        publishedAt=tick;
         if(publish(target)) {
             owned=true;last=target;
             RECT actual{},bounds{};

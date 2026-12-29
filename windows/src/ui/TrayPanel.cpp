@@ -499,12 +499,12 @@ struct Panel {
         const auto now=GetTickCount64();
         const bool aborted=action->context && ((GetAsyncKeyState(VK_ESCAPE) |
             GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON))&0x8000);
-        const auto deviceAt=action->deviceRequest.load();
-        if(deviceAt && !aborted && !action->devicePopup && now<deadline) {
+        const auto ejectRequestedAt=action->deviceRequest.load();
+        if(ejectRequestedAt && !aborted && !action->devicePopup && now<deadline) {
             if(auto menu=newDeviceMenu(action->device)) {
                 action->devicePopup=menu;
                 action->deviceMoved=positionDeviceMenu(menu,action->device.anchor,px(8));
-            } else if(now<deviceAt+800) return;
+            } else if(now<ejectRequestedAt+800) return;
         }
         if(!aborted && !action->ready && now<deadline && !action->devicePopup) return;
         KillTimer(window,resultTimer);
@@ -543,7 +543,7 @@ struct Panel {
                                     ready?completed->method:"timeout")
                <<" double="<<completed->twice<<" timeout="<<(!ready && !aborted && !ok)<<" ambiguous="<<completed->ambiguous
                <<" stage="<<completed->stage.load()<<" menu_pid="<<pid
-               <<" eject="<<(deviceAt!=0)<<" positioned="<<completed->deviceMoved;
+               <<" eject="<<(ejectRequestedAt!=0)<<" positioned="<<completed->deviceMoved;
             if(ready && completed->context) {
                 out<<" rebound="<<completed->rebound<<" target_pid="<<completed->resolvedPid
                    <<" target_id="<<completed->resolvedId<<" family="<<completed->menus.processes.size()<<" foreground="<<completed->foregroundGranted
