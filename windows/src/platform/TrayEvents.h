@@ -38,7 +38,7 @@ inline bool transientMenu(HWND window,DWORD pid) {
          ((cls.starts_with(L"Qt") && cls.find(L"Popup")!=cls.npos) ||
           cls.starts_with(L"Chrome_WidgetWin_") || cls.starts_with(L"WindowsForms10.") ||
           cls==L"SDL_app" || cls==L"SDL_WindowClass" || cls==L"vguiPopupWindow" ||
-          cls==L"CefBrowserWindow")));
+          cls==L"CefBrowserWindow"));
 }
 // Enumerate once per sample even for applications with many renderers.
 // A popup already present at the time of the click cannot confirm delivery.
