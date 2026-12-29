@@ -163,8 +163,17 @@ std::vector<Button> buttons() {
             if(FAILED(entry->get_CurrentName(&text)) || !text) continue;
             auto name=clean(text);
             SysFreeString(text);
-            if(!name.empty() && name!=L"Graphite Dock")
-                result.push_back({std::move(name),std::move(entry)});
+            int owner{};
+            if(name.empty() || name==L"Graphite Dock" ||
+               FAILED(entry->get_CurrentProcessId(&owner)) || DWORD(owner)!=shell) continue;
+            // Windows can expose the same button through two different roots.
+            // Compare actual elements, never merge two icons just by name.
+            bool duplicate=std::any_of(result.begin(),result.end(),[&](const Button& old) {
+                BOOL same{};
+                return old.name==name && SUCCEEDED(automation->CompareElements(
+                    old.element.Get(),entry.Get(),&same)) && same;
+            });
+            if(!duplicate) result.push_back({std::move(name),std::move(entry)});
         }
     }
     return result;
@@ -203,7 +212,7 @@ std::shared_ptr<Endpoint> retain(const Button& button) {
             &link->cookie))) return {};
     return link;
 }
-ComPtr<IUIAutomationElement> resolve(const Item& item) {
+ComPtr<IUIAutomationElement> resolve(const Item& item,bool unique) {
     auto& link=item.endpoint;
     if(!link || process(GetShellWindow())!=link->shell) return {};
     ComPtr<IUIAutomationElement> button;
@@ -214,7 +223,7 @@ ComPtr<IUIAutomationElement> resolve(const Item& item) {
        FAILED(button->get_CurrentName(&name)) || !name) return {};
     const auto current=clean(name);
     SysFreeString(name);
-    if(current!=link->name) return {};
+    if(!sameLabel(link->name,current,identity(item),unique)) return {};
     return button;
 }
 void supplement(Job& job,lookup::Processes& running) {
@@ -228,7 +237,7 @@ void supplement(Job& job,lookup::Processes& running) {
         const auto brand=product(button.name);
         auto exists=[&](const Item& i){
             return !_wcsicmp(i.name.c_str(),button.name.c_str()) ||
-                   (brand!=Product::Unknown && (product(i.name)==brand || product(i.image,true)==brand));
+                   (brand!=Product::Unknown && identity(i)==brand);
         };
         auto match=std::find_if(job.items.begin(),job.items.end(),exists);
         if(match!=job.items.end()) {
@@ -255,20 +264,11 @@ void supplement(Job& job,lookup::Processes& running) {
             }
             // Explorer may keep a named button after a process has exited.
             if(!matched && !running.empty()) continue;
-            if(pid) {
+            if(!lookup::attachHost(item,running,brand) && pid) {
                 item.pid=pid;
-                // Qt assigns ID zero to a dedicated message window. Only
-                // attach if the shell confirms one unique live notification.
-                for(HWND w:running.at(pid).windows) {
-                    if(handler(w,0)!=Handler::Qt || !liveOwner(w,pid)) continue;
-                    NOTIFYICONIDENTIFIER ref{};
-                    ref.cbSize=sizeof(ref);ref.hWnd=w;
-                    RECT bounds{};
-                    if(FAILED(Shell_NotifyIconGetRect(&ref,&bounds))) continue;
-                    if(item.owner) {item.owner=nullptr;break;}
-                    item.owner=w;
-                }
                 item.image=running.at(pid).image;
+            }
+            if(item.pid) {
                 SHFILEINFOW info{};
                 if(SHGetFileInfoW(item.image.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON))
                     item.icon.reset(info.hIcon,DestroyIcon);
@@ -282,7 +282,11 @@ bool invokeButton(Job& job,ComPtr<IUIAutomationElement> button) {
         if(job.context) {
             ComPtr<IUIAutomationElement3> element;
             job.method="context";
-            return SUCCEEDED(button.As(&element)) && !job.cancelled && element->ShowContextMenu()==S_OK;
+            job.menuResult=button.As(&element);
+            if(FAILED(job.menuResult) || job.cancelled) return false;
+            job.stage="shell-request";
+            job.menuResult=element->ShowContextMenu();
+            return job.menuResult==S_OK;
         }
         auto legacy=[&]{
             job.method="default";
@@ -298,53 +302,154 @@ bool invokeButton(Job& job,ComPtr<IUIAutomationElement> button) {
         if(!job.twice && legacy()) return true;
         return false;
 }
-// A posted message is not proof of a menu. Wait on the worker, never in
-// the dock's message loop. A cancelled gesture must not start another action.
-bool observed(Job& job,ULONGLONG wait) {
-    if(!job.context || !job.target.pid) return true;
-    const auto end=std::min(GetTickCount64()+wait,job.started+1400ULL);
-    do {
-        if(job.cancelled) return false;
-        job.popup=findMenu(job.target.pid,job.point);
-        if(job.popup || modalOwner(job.target.pid)) return true;
-        if(GetTickCount64()>=end) break;
-        Sleep(25);
-    } while(true);
-    return false;
+// GUID-based registry entries do not contain the callback window. Reconcile
+// with a new shell snapshot on demand, without changing the UI's item in place.
+Item registration(Job& job) {
+    const auto& original=job.target;
+    if(!job.context || original.owner || !original.supplemental || job.cancelled) return original;
+    job.stage="registration";
+    auto live=snapshot(job.com);
+    const auto brand=identity(original);
+    const Item* result=nullptr;
+    for(const auto& item:live) {
+        if(!liveOwner(item.owner,item.pid)) continue;
+        if(original.guid!=GUID_NULL) {
+            if(original.guid!=item.guid) continue;
+        } else {
+            if(!job.allowAlias || identity(item)!=brand || job.ambiguous) continue;
+            if(original.pid && original.pid!=item.pid) continue;
+        }
+        if(!original.image.empty() && _wcsicmp(original.image.c_str(),frames::pathOf(item.pid).c_str())) continue;
+        if(result) return original;
+        result=&item;
+    }
+    if(!result) return original;
+    job.rebound=true;
+    return *result;
+}
+
+// A context menu can belong to a renderer (for example steamwebhelper).
+// Only include descendants with a matching installation path. Recheck the
+// image before accepting a child HWND, since Windows can reuse process IDs.
+struct MenuWatch {
+    Job& job;
+    std::map<DWORD,std::wstring> allowed;
+    RECT anchor{};
+    bool anchored{};
+    MenuWatch(Job& request,const Item& t):job(request) {
+        if(!job.context || !t.pid) return;
+        job.stage="identify";
+        const auto image=frames::pathOf(t.pid);
+        if(!image.empty()) allowed=frames::family(t,image);
+        else allowed.emplace(t.pid,image);
+        for(const auto& entry:allowed) job.menus.processes.push_back(entry.first);
+        anchored=lookup::iconBounds(t,anchor);
+        if(anchored) job.menus.anchor=anchor;
+        probeMenu(job.menus,job.point,&job.menus.previous);
+        job.armed=true;
+    }
+    bool observed(ULONGLONG wait) {
+        if(!job.context || allowed.empty()) return false;
+        const auto end=std::min(GetTickCount64()+wait,job.started+Job::menuBudget-100);
+        do {
+            if(job.cancelled) return false;
+            HWND w=probeMenu(job.menus,job.point);
+            DWORD pid=process(w);
+            if(!pid) {
+                GUITHREADINFO info{sizeof(info)};
+                if(GetGUIThreadInfo(0,&info) && (info.flags&GUI_INMENUMODE))
+                    pid=process(info.hwndMenuOwner);
+            }
+            if(pid && allowed.contains(pid) && (pid==job.resolvedPid ||
+               !_wcsicmp(frames::pathOf(pid).c_str(),allowed.at(pid).c_str()))) {
+                job.popup=w;job.menuPid=pid;
+                return true;
+            }
+            if(GetTickCount64()>=end) break;
+            Sleep(35);
+        } while(true);
+        return false;
+    }
+};
+
+// A label can change between scans. Use the actual Explorer icon rectangle
+// only when it points to one shell button and does not contradict its product.
+int matchButton(Job& job,const std::vector<Button>& list,const MenuWatch& watch) {
+    auto key=identity(job.target);
+    int index=uniqueIndex(list,job.target.name);
+    if(index>=0) return index;
+    if(job.allowAlias) {
+        index=uniqueProduct(list,key);
+        if(index>=0) {job.aliasMatch=true;return index;}
+    }
+    if(!watch.anchored) return -1;
+    const RECT& r=watch.anchor;
+    POINT center{r.left+(r.right-r.left)/2,r.top+(r.bottom-r.top)/2};
+    for(int i=0;i<static_cast<int>(list.size());++i) {
+        RECT bounds{};
+        const auto label=product(list[i].name);
+        if(key!=Product::Unknown && label!=Product::Unknown && label!=key) continue;
+        if(FAILED(list[i].element->get_CurrentBoundingRectangle(&bounds)) ||
+           !PtInRect(&bounds,center) || bounds.right-bounds.left>4*(r.right-r.left) ||
+           bounds.bottom-bounds.top>4*(r.bottom-r.top)) continue;
+        if(index>=0) return -1;
+        index=i;
+    }
+    job.boundsMatch=index>=0;
+    return index;
 }
 
 bool activate(Job& job) {
-    auto& t=job.target;
-    if(t.owner && !liveOwner(t.owner,t.pid)) return false;
-    if(job.context && t.pid && !job.cancelled) {
-        if(observed(job,0)) {job.method="existing-menu";return true;}
-        if(t.owner) AllowSetForegroundWindow(t.pid);
+    const auto t=registration(job);
+    job.resolvedPid=t.pid;job.resolvedId=t.id;job.route=handlerName(handler(t.owner,t.id));
+    if(t.owner && !liveOwner(t.owner,t.pid)) {job.method="owner-changed";return false;}
+    MenuWatch watch(job,t);
+    auto stopped=[&] {
+        return job.cancelled || (job.context && GetTickCount64()>=job.started+Job::menuBudget-100) ||
+               (t.owner && !liveOwner(t.owner,t.pid));
+    };
+    if(stopped()) return false;
+    if(watch.observed(0)) {job.method="existing-menu";return true;}
+    if(t.owner && handler(t.owner,t.id)!=Handler::Other) {
+        job.stage="native";
+        if(job.context) job.foregroundGranted=AllowSetForegroundWindow(t.pid)!=FALSE;
+        job.nativeSent=dispatch(t.owner,t.pid,t.id,job.point,job.context,job.twice);
+        if(!job.nativeSent) job.postError=GetLastError();
+        else {
+            job.method="native-posted";
+            if(!job.context) return true;
+            job.stage="wait-native";
+            if(watch.observed(850)) {job.method="native-menu";return true;}
+            job.method="native-unconfirmed";
+        }
     }
-    if(!job.cancelled && t.owner && dispatch(t.owner,t.pid,t.id,job.point,job.context,job.twice)) {
-        job.method="native-posted";
-        if(!job.context) return true;
-        if(observed(job,475)) {job.method="native-menu";return true;}
-        job.method="native-unconfirmed";
-    }
-    if(!job.ambiguous && !job.cancelled) {
-        auto attempt=[&](ComPtr<IUIAutomationElement> button) {
-            if(job.context && t.pid && observed(job,0)) return true;
+    if(!job.ambiguous && !stopped()) {
+        auto attempt=[&](ComPtr<IUIAutomationElement> button,bool cached) {
+            if(stopped()) return false;
+            if(watch.observed(0)) {job.method="late-menu";return true;}
+            if(cached) job.cachedAttempt=true;
+            else job.freshAttempt=true;
             if(!invokeButton(job,button)) return false;
             if(!job.context || !t.pid) return true;
-            const bool visible=observed(job,525);
+            job.stage="wait-shell";
+            const bool visible=watch.observed(1050);
             job.method=visible?"shell-menu":"shell-unconfirmed";
             return visible;
         };
-        auto cached=resolve(t);
-        if(cached && attempt(cached)) return true;
+        job.stage="cache";
+        auto cached=resolve(job.target,job.allowAlias);
+        if(cached && attempt(cached,true)) return true;
         // Never repeat a UIA request already accepted by Explorer.
-        if(job.context && std::string_view(job.method)=="shell-unconfirmed") return false;
+        if(job.context && job.menuResult==S_OK) return false;
         if(!job.context && !job.twice && frames::restore(job)) return true;
-        if(job.cancelled) return false;
+        if(stopped()) return false;
+        job.stage="search";
         auto list=buttons();
-        int index=uniqueIndex(list,t.name);
-        if(index<0 && job.allowAlias) index=uniqueProduct(list,product(t.name));
-        if(index>=0 && attempt(list[index].element)) return true;
+        job.accessible=list.size();
+        if(stopped()) return false;
+        int index=matchButton(job,list,watch);
+        if(index>=0 && attempt(list[index].element,false)) return true;
+        if(index<0 && !job.nativeSent && !job.cachedAttempt) job.method="no-button";
         if(!job.twice) return false;
     }
     return !job.context && !job.cancelled && frames::restore(job);

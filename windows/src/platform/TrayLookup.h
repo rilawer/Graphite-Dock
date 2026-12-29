@@ -1,6 +1,7 @@
 #pragma once
 #include "platform/TraySource.h"
 #include "platform/TrayRules.h"
+#include "platform/TrayEvents.h"
 #include <shellapi.h>
 #include <shlobj.h>
 #include <map>
@@ -57,6 +58,40 @@ inline BOOL CALLBACK collect(HWND hwnd,LPARAM param) {
         it->second.windows.push_back(hwnd);
         return TRUE;
     } catch(...) {return FALSE;}
+}
+inline bool iconBounds(const Item& item,RECT& bounds) {
+    if(item.guid==GUID_NULL && !liveOwner(item.owner,item.pid)) return false;
+    NOTIFYICONIDENTIFIER ref{};
+    ref.cbSize=sizeof(ref);
+    ref.guidItem=item.guid;
+    if(item.guid==GUID_NULL) {ref.hWnd=item.owner;ref.uID=item.id;}
+    return SUCCEEDED(Shell_NotifyIconGetRect(&ref,&bounds)) && !IsRectEmpty(&bounds);
+}
+
+// A browser may have dozens of processes with the same executable. A
+// notification must resolve to one confirmed host; never post to a renderer.
+inline bool attachHost(Item& item,const Processes& running,Product brand) {
+    if(brand==Product::Unknown || item.owner || item.guid!=GUID_NULL) return false;
+    Item candidate;
+    for(const auto& [pid,app]:running) {
+        if(product(app.image,true)!=brand) continue;
+        for(auto w:app.windows) {
+            const auto kind=handler(w,0);
+            if(kind==Handler::Other || !liveOwner(w,pid)) continue;
+            // Electron's first icon is base 2 + sequence 1. This is only
+            // a lookup key. Require Explorer to confirm the HWND/ID pair.
+            const UINT id=kind==Handler::Qt?0u:3u;
+            NOTIFYICONIDENTIFIER ref{};
+            ref.cbSize=sizeof(ref);ref.hWnd=w;ref.uID=id;
+            RECT r{};
+            if(FAILED(Shell_NotifyIconGetRect(&ref,&r))) continue;
+            if(candidate.owner) return false;
+            candidate.owner=w;candidate.id=id;candidate.pid=pid;candidate.image=app.image;
+        }
+    }
+    if(!candidate.owner) return false;
+    item.owner=candidate.owner;item.id=candidate.id;item.pid=candidate.pid;item.image=candidate.image;
+    return true;
 }
 // History alone never qualifies an icon. Require a live process AND a positive
 // shell lookup for the exact GUID or owner window / notification ID.

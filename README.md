@@ -1,10 +1,10 @@
 # Graphite Dock for Windows 11
 
-**0.31.8 · Windows 11 x64 · C++20**
+**0.31.9 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
-In 0.31.8, the window picker keeps its original hover target across layout changes. The tray checks for a visible app menu after right-click and removes icons whose owners have exited, even while the pointer is over the panel.
+Version 0.31.9 improves matching of tray buttons with changing labels and detects context menus in verified child processes. If an app menu is missing, see the right-click diagnostics in the [Russian guide](docs/GUIDE.ru.md). Compatibility depends on the application and Explorer.
 
 ## Taskbar replacement (experimental)
 

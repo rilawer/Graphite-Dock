@@ -66,8 +66,49 @@ void testMenuTracking() {
     assert(!tray::findMenu(pid,{r.left,r.top}) && IsWindowVisible(settings));
     DestroyWindow(menu);DestroyWindow(settings);
 }
+void testDelayedMenu() {
+    // The test owns both ends. No real notification button is invoked.
+    auto instance=GetModuleHandleW(nullptr);
+    WNDCLASSW cls{};
+    cls.hInstance=instance;cls.lpfnWndProc=DefWindowProcW;
+    cls.lpszClassName=L"Chrome_WidgetWin_2";
+    assert(RegisterClassW(&cls));
+    HWND host=CreateWindowExW(0,L"Electron_NotifyIconHostWindow",L"",WS_POPUP,
+        0,0,0,0,nullptr,nullptr,instance,nullptr);
+    HWND menu=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"",WS_POPUP,
+        -4000,-4000,160,200,nullptr,nullptr,instance,nullptr);
+    assert(host && menu);
+    auto job=std::make_shared<tray::Job>();
+    job->target.owner=host;job->target.id=19;job->target.pid=GetCurrentProcessId();
+    job->point={-4000,-4000};job->context=job->action=job->ambiguous=true;
+    tray::submit(job);
+    MSG message{};
+    auto end=GetTickCount64()+4000;
+    int posted=0;
+    while(!job->ready && GetTickCount64()<end) {
+        while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE)) {
+            if(message.hwnd==host && message.message==WM_APP+1) {
+                ++posted;
+                assert(message.wParam==19 && message.lParam==WM_RBUTTONDOWN);
+                Sleep(550); // longer than the old native wait
+                ShowWindow(menu,SW_SHOWNOACTIVATE);
+            } else DispatchMessageW(&message);
+        }
+        Sleep(5);
+    }
+    assert(job->ready && posted==1 && job->success && job->popup==menu);
+    assert(job->menuPid==GetCurrentProcessId() && !job->freshAttempt && !job->cachedAttempt);
+    tray::MenuTargets targets;
+    targets.processes={GetCurrentProcessId()+1,GetCurrentProcessId()};
+    RECT bounds{};assert(GetWindowRect(menu,&bounds));
+    targets.anchor=bounds;
+    assert(tray::probeMenu(targets,{100,100})==menu);
+    tray::probeMenu(targets,{100,100},&targets.previous);
+    assert(!tray::probeMenu(targets,{100,100}));
+    DestroyWindow(menu);DestroyWindow(host);
+}
 int main() {
-    testEvents(true);testEvents(false);testMenuTracking();
+    testEvents(true);testEvents(false);testMenuTracking();testDelayedMenu();
     RECT s{0,0,1920,1080};
     for(auto b:{RECT{0,0,1920,48},RECT{0,1032,1920,1080},RECT{0,0,48,1080},RECT{1872,0,1920,1080}}) {
         RECT work{};

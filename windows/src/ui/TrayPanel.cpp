@@ -444,11 +444,11 @@ struct Panel {
             action->target=items[key];
             GetCursorPos(&action->point);
             action->ambiguous=ambiguous;
-            const auto brand=product(action->target.name);
+            const auto brand=identity(action->target);
             action->allowAlias=brand!=Product::Unknown && uniqueProduct(items,brand)==key;
             if(auto it=frames.find(action->target.pid);it!=frames.end()) action->remembered=it->second;
             action->started=GetTickCount64();
-            deadline=action->started+1600;
+            deadline=action->started+(right?Job::menuBudget:1600);
             submit(action);
             SetTimer(window,resultTimer,16,nullptr);
             clearHover();return;
@@ -485,16 +485,42 @@ struct Panel {
         action->cancelled=true;
         auto completed=std::move(action);
         const bool ready=completed->ready.load();
-        const bool ok=ready && completed->success;
-        if(aborted) {refreshAt=0;return;}
+        // A provider can block inside ShowContextMenu until the menu closes.
+        // On timeout inspect the published targets, never the running job's
+        // mutable result fields. Do not cover a visible menu with our own.
+        HWND popup=ready?completed->popup:nullptr;
+        DWORD pid=ready?completed->menuPid:0;
+        bool ok=ready && completed->success;
+        if(!ok && !aborted && completed->context && completed->armed) {
+            popup=probeMenu(completed->menus,completed->point);
+            if(popup) GetWindowThreadProcessId(popup,&pid);
+            if(!pid) for(DWORD candidate:completed->menus.processes) {
+                if(modalOwner(candidate)) {pid=candidate;break;}
+            }
+            ok=pid!=0;
+        }
         if(!logs.empty()) try {
             std::ofstream out(logs/L"runtime-windows.log",std::ios::app);
-            out<<"tray action="<<(completed->context?"menu":"open")<<" pid="<<completed->target.pid
-               <<" elapsed_ms="<<GetTickCount64()-completed->started<<" success="<<ok
-               <<" owner="<<bool(completed->target.owner)<<" id="<<completed->target.id<<" cached="<<bool(completed->target.endpoint)
-               <<" method="<<(completed->ready?completed->method:"timeout")
-               <<" double="<<completed->twice<<" timeout="<<!completed->ready<<" ambiguous="<<completed->ambiguous<<"\n";
+            const auto& t=completed->target;
+            out<<"tray action="<<(completed->context?"menu":"open")<<" pid="<<t.pid
+               <<" app="<<productName(identity(t))<<" handler="<<(ready?completed->route:handlerName(handler(t.owner,t.id)))
+               <<" elapsed_ms="<<now-completed->started<<" success="<<(ok && !aborted)
+               <<" owner="<<bool(t.owner)<<" id="<<t.id<<" cached="<<bool(t.endpoint)
+               <<" method="<<(aborted?"cancelled":ok && (!ready || !completed->success)?"observed-on-return":
+                                    ready?completed->method:"timeout")
+               <<" double="<<completed->twice<<" timeout="<<(!ready && !aborted)<<" ambiguous="<<completed->ambiguous
+               <<" stage="<<completed->stage.load()<<" menu_pid="<<pid;
+            if(ready && completed->context) {
+                out<<" rebound="<<completed->rebound<<" target_pid="<<completed->resolvedPid
+                   <<" target_id="<<completed->resolvedId<<" family="<<completed->menus.processes.size()<<" foreground="<<completed->foregroundGranted
+                   <<" posted="<<completed->nativeSent<<" post_error="<<completed->postError
+                   <<" cache_call="<<completed->cachedAttempt<<" fresh_call="<<completed->freshAttempt
+                   <<" alias="<<completed->aliasMatch<<" rect="<<completed->boundsMatch
+                   <<" buttons="<<completed->accessible<<" uia=0x"<<std::hex<<static_cast<unsigned long>(completed->menuResult);
+            }
+            out<<"\n";
         } catch(...) {}
+        if(aborted) {refreshAt=0;return;}
         if(!completed->context) {
             lastSucceeded=ok;
             const bool retry=std::exchange(retryDouble,false);
@@ -505,8 +531,8 @@ struct Panel {
             }
         }
         if(ok) {
-            contextPid=completed->context?completed->target.pid:0;
-            contextWindow=completed->popup;
+            contextPid=completed->context?pid:0;
+            contextWindow=popup;
             keepUntil=GetTickCount64()+750;
             return;
         }
@@ -517,12 +543,6 @@ struct Panel {
         GetCursorPos(&pos);
         if(completed->context && !expired(completed->target) && PtInRect(&rect,pos) &&
            abs(pos.x-completed->point.x)<=px(16) && abs(pos.y-completed->point.y)<=px(16)) {
-            // The accessibility provider may still be inside a modal call.
-            if(auto popup=findMenu(completed->target.pid,completed->point);
-               popup || modalOwner(completed->target.pid)) {
-                contextWindow=popup;contextPid=completed->target.pid;
-                return;
-            }
             auto id=token(completed->target);
             MenuScope scope;
             auto choice=TrackDarkDockMenu(dock,{rect,popup::Side::Above},
@@ -576,11 +596,15 @@ struct Panel {
                 for(int i=0;i<size();++i) {
                     auto& item=items[i];
                     auto it=std::find_if(oldItems.begin(),oldItems.end(),[&](const Item& oldItem){
-                        return oldItem.pid==item.pid && oldItem.id==item.id && oldItem.owner==item.owner &&
+                        return (item.pid || item.name==oldItem.name) &&
+                            oldItem.pid==item.pid && oldItem.id==item.id && oldItem.owner==item.owner &&
                             oldItem.guid==item.guid && oldItem.self==item.self && oldItem.image==item.image;
                     });
-                    if(!item.endpoint && it!=oldItems.end() && it->name==item.name)
-                        item.endpoint=it->endpoint;
+                    if(!item.endpoint && it!=oldItems.end() && it->endpoint) {
+                        auto brand=identity(item);
+                        if(sameLabel(it->name,item.name,brand,uniqueProduct(items,brand)==i))
+                            item.endpoint=it->endpoint;
+                    }
                     if(it!=oldItems.end() && item.fingerprint && item.fingerprint==it->fingerprint)
                         item.icon=it->icon;
                     if(!changed) {

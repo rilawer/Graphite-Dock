@@ -30,13 +30,15 @@ enum class Product { Unknown,Telegram,Steam,Discord,Amnezia };
 inline Product product(std::wstring text,bool executable=false) {
     if(executable) text.erase(0,text.find_last_of(L"\\/")+1);
     for(auto& c:text) if(c>=L'A' && c<=L'Z') c+=L'a'-L'A';
-    if(executable && text.ends_with(L".exe")) text.resize(text.size()-4);
+    // Explorer can expose the executable leaf instead of a tooltip. Only
+    // normalize a bare leaf, never extract a product from arbitrary paths.
+    if(text.ends_with(L".exe")) text.resize(text.size()-4);
     auto matches=[&](std::wstring_view label){
         if(text==label) return true;
         if(executable || !text.starts_with(label)) return false;
         auto tail=std::wstring_view(text).substr(label.size());
         return tail.starts_with(L" (") || tail.starts_with(L": ") || tail.starts_with(L" - ") ||
-               tail.starts_with(L" — ") || tail.starts_with(L", ");
+               tail.starts_with(L" — ") || tail.starts_with(L" – ") || tail.starts_with(L", ");
     };
     if(matches(L"telegram") || matches(L"telegram desktop")) return Product::Telegram;
     if(matches(L"steam")) return Product::Steam;
@@ -44,12 +46,33 @@ inline Product product(std::wstring text,bool executable=false) {
     if(matches(L"amneziavpn") || matches(L"amnezia vpn")) return Product::Amnezia;
     return Product::Unknown;
 }
+template<class Entry>
+Product identity(const Entry& entry) {
+    if constexpr(requires { entry.image; }) {
+        auto executable=product(entry.image,true);
+        if(executable!=Product::Unknown) return executable;
+    }
+    return product(entry.name);
+}
+inline bool sameLabel(const std::wstring& oldLabel,const std::wstring& current,Product key,bool unique) {
+    return oldLabel==current || (unique && key!=Product::Unknown &&
+        product(oldLabel)==key && product(current)==key);
+}
+inline const char* productName(Product key) {
+    switch(key) {
+    case Product::Steam:return "steam";
+    case Product::Discord:return "discord";
+    case Product::Telegram:return "telegram";
+    case Product::Amnezia:return "amnezia";
+    default:return "other";
+    }
+}
 template<class Range>
 int uniqueProduct(const Range& list,Product key) {
     if(key==Product::Unknown) return -1;
     int index=-1,i=0;
     for(const auto& item:list) {
-        if(product(item.name)==key) {
+        if(identity(item)==key) {
             if(index>=0) return -1;
             index=i;
         }
