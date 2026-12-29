@@ -45,7 +45,7 @@ struct Job {
     size_t original{},accessible{};
     Item target;
     std::shared_ptr<Endpoint> chevron;
-    unsigned bridges{},overflowButtons{},expandedButtons{};
+    size_t bridges{},overflowButtons{},expandedButtons{};
     const char* expansion="none";
     std::atomic<HWND> openedFlyout{};
     void dismissFlyout() {

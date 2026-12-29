@@ -465,6 +465,11 @@ struct MenuWatch {
         do {
             if(job.cancelled) return false;
             HWND w=probeMenu(job.menus,job.point);
+            if(!w && anchored && !EqualRect(&anchor,&job.menus.anchor)) {
+                auto updated=job.menus;
+                updated.anchor=anchor;
+                w=probeMenu(updated,job.point);
+            }
             DWORD pid=process(w);
             if(!pid) {
                 GUITHREADINFO info{sizeof(info)};
@@ -560,7 +565,10 @@ bool activate(Job& job) {
         if(stopped()) return false;
         int index=matchButton(job,list,watch);
         if(index>=0 && attempt(list[index].element,false)) return true;
-        if(job.context && !stopped() && job.menuResult!=S_OK && !job.nativeSent) {
+        // A GUID-only Electron host may have recreated its icon with a new
+        // numeric ID. Fall back to the real shell button, never probe IDs.
+        if(job.context && !stopped() && job.menuResult!=S_OK && (!job.nativeSent || t.guidHost)) {
+            if(watch.observed(0)) {job.method="late-menu";return true;}
             job.stage="overflow";
             FlyoutSession flyout{job};
             if(flyout.open()) {
@@ -569,11 +577,19 @@ bool activate(Job& job) {
                     if(stopped()) break;
                     auto expanded=buttons(job,true);
                     job.expandedButtons=expanded.size();
+                    // A hidden icon can have an empty or stale rectangle until
+                    // the grid is laid out. Refresh the worker's local copy.
+                    RECT current{};
+                    if(!expanded.empty() && lookup::iconBounds(t,current)) {
+                        watch.anchor=current;
+                        watch.anchored=true;
+                    }
                     int slot=matchButton(job,expanded,watch);
                     if(slot<0) continue;
                     // Close the temporary flyout as soon as the shell accepts
                     // the action. The external menu owns its own lifetime.
-                    if(stopped() || watch.observed(0)) return job.menuPid!=0;
+                    if(stopped()) return false;
+                    if(watch.observed(0)) {job.method="late-menu";return true;}
                     job.freshAttempt=true;
                     if(!invokeButton(job,expanded[slot].element)) break;
                     job.dismissFlyout();

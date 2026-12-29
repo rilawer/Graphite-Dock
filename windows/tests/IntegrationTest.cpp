@@ -168,6 +168,21 @@ void testEmptyTray() {
     assert(job->ready && button && !IsWindowVisible(root));
     assert(job->accessible==0 && job->bridges && job->expandedButtons==1);
     assert(job->freshAttempt && job->aliasMatch && job->menuResult!=E_PENDING);
+    // If the user opened the flyout, a lookup miss must leave it visible.
+    ShowWindow(root,SW_SHOWNOACTIVATE);
+    auto miss=std::make_shared<tray::Job>();
+    miss->target.owner=root;miss->target.pid=GetCurrentProcessId();
+    miss->target.name=L"Unrelated application";
+    miss->context=miss->action=true;
+    tray::submit(miss);
+    end=GetTickCount64()+4800;
+    while(!miss->ready && GetTickCount64()<end) {
+        MSG m{};
+        while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&m);
+        Sleep(3);
+    }
+    assert(miss->ready && !miss->success && !miss->freshAttempt && IsWindowVisible(root));
+    assert(std::string_view(miss->expansion)=="already-visible");
     tray::testFlyout=nullptr;
     DestroyWindow(root);
 }
