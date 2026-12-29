@@ -126,7 +126,23 @@ struct WorkArea {
         // Notify maximized windows without writing the user's profile.
         // Avoid waiting on unrelated windows during launch or guard shutdown.
         if(!SystemParametersInfoW(SPI_SETWORKAREA,0,&r,0)) return false;
-        SendNotifyMessageW(HWND_BROADCAST,WM_SETTINGCHANGE,SPI_SETWORKAREA,0);
+        // Broadcasting back to the shell can make Explorer reassert the
+        // old inset asynchronously, even after GetMonitorInfo returned the
+        // requested area. Notify visible apps, including File Explorer windows.
+        DWORD shellPid{};
+        if(auto desktop=GetShellWindow()) GetWindowThreadProcessId(desktop,&shellPid);
+        EnumWindows([](HWND window,LPARAM shell)->BOOL {
+            if(!IsWindowVisible(window)) return TRUE;
+            DWORD pid{};
+            if(!GetWindowThreadProcessId(window,&pid)) return TRUE;
+            if(pid==static_cast<DWORD>(shell)) {
+                wchar_t name[64]{};
+                GetClassNameW(window,name,64);
+                if(wcscmp(name,L"CabinetWClass") && wcscmp(name,L"ExploreWClass")) return TRUE;
+            }
+            SendNotifyMessageW(window,WM_SETTINGCHANGE,SPI_SETWORKAREA,0);
+            return TRUE;
+        },static_cast<LPARAM>(shellPid));
         return true;
     }
     HWND taskbar{},adjusted{};

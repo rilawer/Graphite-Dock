@@ -41,7 +41,13 @@ bool checkRestore(HWND bar) {
         if(!WorkArea::current(monitor,now)) return false;
         logRect("released",now);
         if(!EqualRect(&now,&screen)) return false;
+        // A broadcast to Explorer can revert rcWork *after* a successful SPI.
+        Sleep(350);
+        if(!WorkArea::current(monitor,now)) return false;
+        logRect("settled",now);
+        if(!EqualRect(&now,&screen)) return false;
         guard.restore();
+        Sleep(150);
         if(!WorkArea::current(monitor,now)) return false;
         logRect("restored",now);
         if(!EqualRect(&now,&before)) return false;
