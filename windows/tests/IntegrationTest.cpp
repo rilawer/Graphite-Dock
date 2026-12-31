@@ -45,6 +45,12 @@ void testEvents(bool qt) {
         assert(m.lParam==(i==2?WM_LBUTTONDBLCLK:i==1?(qt?WM_CONTEXTMENU:WM_RBUTTONDOWN):(qt?NIN_SELECT:WM_LBUTTONDOWN)));
         if(qt && i==2) assert(PeekMessageW(&m,w,code,code,PM_REMOVE) && m.lParam==NIN_SELECT);
     }
+    tray::Job request;
+    request.context=true;request.cell={-380,860,-340,915};request.menuGap=10;request.point={-351,900};
+    const auto origin=tray::contextPoint(request,tray::handler(w,id));
+    assert(origin.x==(qt?-360:-351) && origin.y==(qt?850:900));
+    request.context=false;
+    assert(tray::contextPoint(request,tray::handler(w,id)).y==900);
     assert(tray::liveOwner(w,GetCurrentProcessId()));
     DestroyWindow(w);
     assert(!tray::liveOwner(w,GetCurrentProcessId()));

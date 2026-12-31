@@ -1,6 +1,6 @@
 #pragma once
 #include "platform/TrayEvents.h"
-#include "ui/PopupRules.h"
+#include "ui/MenuPlacement.h"
 
 namespace tray {
 // Only reposition a newly opened, standard Win32 menu from this click's
@@ -35,8 +35,8 @@ inline bool positionTrayMenu(HWND menu,RECT cell,int gap) {
        !GetMonitorInfoW(MonitorFromRect(&cell,MONITOR_DEFAULTTONEAREST),&info)) return false;
     const auto& work=info.rcMonitor;
     auto toRect=[](RECT a){return popup::Rect{a.left,a.top,a.right,a.bottom};};
-    auto target=popup::place(toRect(work),toRect(cell),popup::Side::Above,
-                             r.right-r.left,r.bottom-r.top,gap);
+    auto target=placement::tray(toRect(work),toRect(r),toRect(cell),gap);
+    if(placement::same(target,toRect(r))) return false;
     return SetWindowPos(menu,nullptr,target.left,target.top,0,0,
         SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_ASYNCWINDOWPOS)!=FALSE;
 }

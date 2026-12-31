@@ -1,10 +1,10 @@
 # Graphite Dock for Windows 11
 
-**0.31.15 · Windows 11 x64 · C++20**
+**0.31.16 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
-Version 0.31.15 keeps Explorer’s icon grid clipped during context requests, anchors detected menus to the tray and restores Discord windows. The Windows list may appear briefly during initial setup. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
+Version 0.31.16 moves supported Windows panels clear of the dock and tray in taskbar replacement mode. Tray menus keep a suitable native position and receive earlier adjustments when needed. The Windows list may appear briefly during initial setup. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
 
 ## Taskbar replacement (experimental)
 

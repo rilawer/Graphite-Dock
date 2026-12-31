@@ -1,4 +1,5 @@
 #include "ui/PopupRules.h"
+#include "ui/MenuPlacement.h"
 #include <cassert>
 #include <vector>
 #include <iostream>
@@ -37,6 +38,39 @@ int main() {
     static_assert(anchored(app,{-220,10,32,220},34,203,8,true));
     static_assert(!anchored({},app,0,0,10,true));
     static_assert(nearPoint(102,99,100,100,3) && !nearPoint(107,99,100,100,3));
+    // Screen-space cases taken from the Start and Quick Link overlap reports.
+    constexpr Rect desktop{0,0,1920,1080},dock{700,985,1220,1050},bar{1600,1016,1900,1064};
+    constexpr Rect startMenu{530,134,1364,1034};
+    constexpr auto lifted=placement::shell(desktop,startMenu,dock,Side::Above,bar,10);
+    static_assert(lifted.bottom==975 && lifted.left==530 && lifted.top==75);
+    static_assert(placement::same(lifted,placement::shell(desktop,lifted,dock,Side::Above,bar,10)));
+    constexpr auto quick=placement::shell({0,0,1280,720},{120,42,464,597},{148,564,572,630},Side::Above,{},10);
+    static_assert(quick.top==0 && quick.bottom==555 && quick.left==120);
+    static_assert(placement::shell(desktop,{1500,650,1900,1060},dock,Side::Above,bar,10).bottom==1006);
+    static_assert(placement::same(desktop,placement::shell(desktop,desktop,dock,Side::Above,bar,10)));
+    constexpr Rect sideMenu{70,700,460,1030};
+    static_assert(placement::same(sideMenu,placement::shell(desktop,sideMenu,dock,Side::Above,bar,10)));
+    constexpr Rect icon{1630,950,1670,990},native{1440,640,1650,942};
+    static_assert(placement::same(native,placement::tray(desktop,native,icon,8)));
+    constexpr auto corrected=placement::tray(desktop,{1440,680,1650,982},icon,8);
+    static_assert(placement::same(native,corrected)); // lift without horizontal jump
+    static_assert(placement::same(corrected,placement::tray(desktop,corrected,icon,8)));
+    for(int dpi:{96,120,144,168,192,240}) for(int offset:{-1920,0,1920}) {
+        const int gap=10*dpi/96;
+        const Rect display{offset,-120,offset+1920,960};
+        const Rect menus[]={{offset+850,400,offset+1150,940},{offset+850,-110,offset+1150,430},
+                            {offset+10,100,offset+310,640},{offset+1610,100,offset+1910,640}};
+        const Rect docks[]={{offset+500,890,offset+1450,950},{offset+500,-110,offset+1450,-50},
+                            {offset+10,50,offset+70,820},{offset+1850,50,offset+1910,820}};
+        const Side sides[]={Side::Above,Side::Below,Side::Right,Side::Left};
+        for(int i=0;i<4;++i) {
+            auto a=placement::shell(display,menus[i],docks[i],sides[i],{},gap);
+            assert(!placement::touches(a,docks[i],gap));
+            assert(a.right-a.left==300 && a.bottom-a.top==540);
+            assert(a.left>=display.left && a.right<=display.right && a.top>=display.top && a.bottom<=display.bottom);
+            assert(placement::same(a,placement::shell(display,a,docks[i],sides[i],{},gap)));
+        }
+    }
     int tests=0;
     for(Rect work:{screen,Rect{-1920,-123,-80,930},Rect{500,-1100,1200,-40},Rect{0,0,400,240}}) {
         for(auto side:{Side::Above,Side::Below,Side::Right,Side::Left})

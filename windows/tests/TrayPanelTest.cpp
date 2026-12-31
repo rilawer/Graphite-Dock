@@ -10,7 +10,7 @@ int count=29,actions=0;
 bool right=false,succeed=true,twice=false,accessibleOnly=false;
 std::wstring last;
 bool steamFixture{};
-std::shared_ptr<tray::Job> pendingOpen;
+std::shared_ptr<tray::Job> pendingOpen,pendingMenu;
 }
 namespace tray {
 bool checkFrames();
@@ -22,6 +22,7 @@ void submit(const std::shared_ptr<Job>& job) {
         last=job->target.name;
         job->success=succeed;
         if(steamFixture && !right) {pendingOpen=job;return;}
+        if(steamFixture && right) {pendingMenu=job;return;}
     } else {
         for(int i=0;i<count;++i) {
             Item entry;
@@ -167,7 +168,34 @@ int main() {
     press(WM_RBUTTONDOWN,WM_RBUTTONUP);
     assert(pendingOpen->cancelled && right && last==L"Steam" && actions==before+2);
     pendingOpen->ready=true;
+    // Receive the shell's show notification before the polling timer fires.
+    // Keep an unrelated popup and a later submenu at their native positions.
+    pendingMenu->menus.processes={GetCurrentProcessId()};
+    pendingMenu->armed=true;
+    pendingMenu->requested=true;
+    WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpfnWndProc=DefWindowProcW;
+    cls.lpszClassName=L"Qt6TestPopup";
+    assert(RegisterClassW(&cls));
+    auto cell=pendingMenu->cell;
+    assert(!IsRectEmpty(&cell));
+    HWND menu=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"",WS_POPUP,
+        cell.left-154,cell.top-120,190,154,nullptr,nullptr,cls.hInstance,nullptr);
+    assert(menu);
+    ShowWindow(menu,SW_SHOWNOACTIVATE);
+    pendingMenu->menus.previous={menu};
+    assert(!tray::popupShown(menu));
+    pendingMenu->menus.previous.clear();
+    assert(tray::popupShown(menu) && pendingMenu->earlyPopup==menu && pendingMenu->earlyMoved);
+    RECT result{};
+    assert(GetWindowRect(menu,&result) && result.bottom==cell.top-pendingMenu->menuGap);
+    assert(!tray::popupShown(menu));
+    int nativeX=result.left-19;
+    SetWindowPos(menu,nullptr,nativeX,result.top,0,0,SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER);
     tray::sync(owner,true,{});
+    assert(GetWindowRect(menu,&result) && result.left==nativeX);
+    DestroyWindow(menu);
+    pendingMenu.reset();
+
     assert(actions==before+2);
     tray::close();pendingOpen.reset();steamFixture=false;
     auto self=GetCurrentProcess();

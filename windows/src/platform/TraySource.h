@@ -58,6 +58,14 @@ struct Job {
     size_t bridges{},overflowButtons{},expandedButtons{};
     bool preparing{},masked{};
     RECT cell{};
+    int menuGap{};
+    // UI thread owns the early match. Worker publishes the actual provider
+    // rectangle once, before a potentially blocking ShowContextMenu call.
+    HWND earlyPopup{};
+    DWORD earlyPid{};
+    bool earlyMoved{};
+    std::atomic<bool> requested{},providerReady{};
+    RECT providerRect{};
     HRESULT chevronResult=E_PENDING;
     const char* expansion="none";
     std::atomic<HWND> openedFlyout{};

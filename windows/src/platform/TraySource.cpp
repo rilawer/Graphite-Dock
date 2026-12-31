@@ -491,6 +491,7 @@ bool invokeButton(Job& job,ComPtr<IUIAutomationElement> button) {
             if(FAILED(job.menuResult) || job.cancelled) return false;
             job.stage="shell-request";
             if(!signalDevice()) return false;
+            job.requested=true;
 #ifdef GRAPHITE_SHELL_TEST
             if(job.testContext) job.menuResult=job.testContext();
             else
@@ -633,7 +634,9 @@ bool activate(Job& job) {
     if(t.owner && handler(t.owner,t.id)!=Handler::Other) {
         job.stage="native";
         if(job.context) job.foregroundGranted=AllowSetForegroundWindow(t.pid)!=FALSE;
-        job.nativeSent=dispatch(t.owner,t.pid,t.id,job.point,job.context,job.twice);
+        auto origin=contextPoint(job,handler(t.owner,t.id));
+        if(job.context) job.requested=true;
+        job.nativeSent=dispatch(t.owner,t.pid,t.id,origin,job.context,job.twice);
         if(!job.nativeSent) job.postError=GetLastError();
         else {
             job.method="native-posted";
@@ -657,6 +660,10 @@ bool activate(Job& job) {
                 if(SUCCEEDED(button->get_CurrentBoundingRectangle(&buttonRect)) && !IsRectEmpty(&buttonRect)) {
                     watch.anchor=buttonRect;
                     watch.anchored=true;
+                    if(!job.providerReady) {
+                        job.providerRect=buttonRect;
+                        job.providerReady=true;
+                    }
                 }
             }
             if(watch.observed(0)) {job.method="late-menu";return true;}

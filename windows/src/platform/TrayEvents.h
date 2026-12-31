@@ -40,6 +40,28 @@ inline bool transientMenu(HWND window,DWORD pid) {
           cls==L"SDL_app" || cls==L"SDL_WindowClass" || cls==L"vguiPopupWindow" ||
           cls==L"CefBrowserWindow"));
 }
+inline bool nearMenu(HWND window,POINT where,const RECT& anchor,const RECT* provider=nullptr) {
+    RECT r{},common{};
+    if(!GetWindowRect(window,&r) || IsRectEmpty(&r)) return false;
+    const int pad=MulDiv(72,GetDpiForWindow(window),96);
+    InflateRect(&r,pad,pad);
+    return PtInRect(&r,where) || IntersectRect(&common,&anchor,&r) ||
+           (provider && IntersectRect(&common,provider,&r));
+}
+inline POINT contextPoint(const Job& job,Handler kind) {
+    if(!job.context || kind!=Handler::Qt || IsRectEmpty(&job.cell)) return job.point;
+    return {job.cell.left+(job.cell.right-job.cell.left)/2,job.cell.top-job.menuGap};
+}
+inline bool matchesNewPopup(const Job& job,HWND w,DWORD pid) {
+    if(!job.context || !job.armed || !job.requested || job.cancelled || !pid ||
+       !job.device.processes.empty() || IsRectEmpty(&job.cell)) return false;
+    const auto& t=job.menus;
+    if(std::find(t.processes.begin(),t.processes.end(),pid)==t.processes.end() ||
+       std::find(t.previous.begin(),t.previous.end(),w)!=t.previous.end() ||
+       !transientMenu(w,pid)) return false;
+    return nearMenu(w,job.point,t.anchor,job.providerReady?&job.providerRect:nullptr) ||
+        nearMenu(w,job.point,job.cell);
+}
 // Enumerate once per sample even for applications with many renderers.
 // A popup already present at the time of the click cannot confirm delivery.
 inline HWND probeMenu(const MenuTargets& targets,POINT origin,std::vector<HWND>* initial=nullptr) {
@@ -58,14 +80,7 @@ inline HWND probeMenu(const MenuTargets& targets,POINT origin,std::vector<HWND>*
             return TRUE;
         }
         if(std::find(t.previous.begin(),t.previous.end(),window)!=t.previous.end()) return TRUE;
-        RECT r{},common{};
-        if(GetWindowRect(window,&r) && !IsRectEmpty(&r)) {
-            const int pad=MulDiv(72,GetDpiForWindow(window),96);
-            InflateRect(&r,pad,pad);
-            if(PtInRect(&r,p.where) || IntersectRect(&common,&t.anchor,&r)) {
-                p.hit=window;return FALSE;
-            }
-        }
+        if(nearMenu(window,p.where,t.anchor)) {p.hit=window;return FALSE;}
         return TRUE;
     },reinterpret_cast<LPARAM>(&state));
     return state.hit;

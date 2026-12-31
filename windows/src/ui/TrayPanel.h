@@ -10,6 +10,8 @@ bool isFullscreen();
 bool corner(POINT p);
 inline constexpr UINT requestSettings=WM_APP+0x4a,requestMenu=WM_APP+0x4b;
 void tick(bool full,bool menu);
+RECT visibleBar();
+bool popupShown(HWND w);
 void bindFrameTimer(HANDLE timer,unsigned hz);
 void advanceFrame();
 void setIcon(HICON icon);

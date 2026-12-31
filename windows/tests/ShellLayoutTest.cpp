@@ -1,5 +1,6 @@
 #include "platform/WorkArea.h"
 #include "platform/DeviceMenu.h"
+#include "platform/ShellPanels.h"
 #include <cassert>
 #include <iostream>
 
@@ -72,6 +73,41 @@ void CALLBACK menuTimer(HWND hwnd,UINT,UINT_PTR id,DWORD) {
     }
 }
 }
+void checkShellPanels(RECT screen) {
+    using namespace shellpanels;
+    constexpr auto core=L"Windows.UI.Core.CoreWindow";
+    assert(classify(L"StartMenuExperienceHost.exe",core,false,false)==Kind::Start);
+    assert(classify(L"SearchHost.exe",core,false,false)==Kind::Search);
+    assert(classify(L"ShellHost.exe",L"ControlCenterWindow",false,false)==Kind::Controls);
+    assert(classify(L"ShellExperienceHost.exe",core,false,false)==Kind::Controls);
+    assert(classify(L"",L"#32768",true,true)==Kind::QuickLink);
+    assert(classify(L"",L"LauncherTipWnd",true,false)==Kind::QuickLink);
+    assert(classify(L"",L"#32768",true,false)==Kind::None);
+    assert(classify(L"Other.exe",L"#32768",false,true)==Kind::None);
+    assert(classify(L"Other.exe",core,false,false)==Kind::None);
+    assert(classify(L"ShellHost.exe",L"TopLevelWindowForOverflowXamlIsland",false,false)==Kind::None);
+    // Exercise actual positioning on an owned popup. No user windows moved.
+    auto window=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
+        screen.right-330,screen.bottom-458,310,450,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    assert(window);
+    ShowWindow(window,SW_SHOWNOACTIVATE);
+    const auto pid=GetCurrentProcessId();
+    Layout layout{{screen.right-380,screen.bottom-85,screen.right-80,screen.bottom-25},{},popup::Side::Above,10};
+    RECT r{};
+    const auto fg=GetForegroundWindow();
+    assert(!adjust(window,pid+1,Kind::QuickLink,layout));
+    assert(!adjust(window,pid,Kind::None,layout));
+    assert(adjust(window,pid,Kind::QuickLink,layout));
+    assert(GetWindowRect(window,&r) && r.bottom==layout.dock.top-10 && r.left==screen.right-330);
+    assert(r.right-r.left==310 && r.bottom-r.top==450 && GetForegroundWindow()==fg);
+    assert(!adjust(window,pid,Kind::QuickLink,layout));
+    layout.bar={screen.right-340,screen.bottom-140,screen.right-10,screen.bottom-80};
+    assert(adjust(window,pid,Kind::Controls,layout));
+    assert(GetWindowRect(window,&r) && r.bottom==layout.bar.top-10);
+    ShowWindow(window,SW_HIDE);
+    assert(!adjust(window,pid,Kind::Search,layout));
+    DestroyWindow(window);
+}
 int main() {
     wchar_t kind[64]{};
     GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",kind,64);
@@ -87,6 +123,8 @@ int main() {
         GetSystemMetrics(SM_CXSCREEN),48,nullptr,nullptr,cls.hInstance,nullptr);
     RECT screen{},before{},after{};
     assert(dock && bar && WorkArea::current(screen,before));
+    checkShellPanels(screen);
+    assert(WorkArea::current(screen,after) && EqualRect(&before,&after));
     const bool restored=checkRestore(bar);
     const bool reset=WorkArea::current(screen,after) && EqualRect(&before,&after);
     logRect("final",after);

@@ -5,6 +5,7 @@
 #include "ui/PanelRules.h"
 #include "performance/Policy.h"
 #include "platform/WindowEvents.h"
+#include "platform/ShellPanels.h"
 #include "ui/Scale.h"
 #include "ui/Graphite.h"
 #include "ui/ContextMenu.h"
@@ -482,6 +483,32 @@ static fs::path ConfigFile(const wchar_t* name) {
 }
 
 static bool g_taskbarHidden=false;
+static shellpanels::Controller g_shellPanels;
+static shellpanels::Layout ShellPanelLayout() {
+    const auto side=g_behavior.edge==DockEdge::Top?popup::Side::Below:
+        g_behavior.edge==DockEdge::Left?popup::Side::Right:
+        g_behavior.edge==DockEdge::Right?popup::Side::Left:popup::Side::Above;
+    return {g_dockVisualRect,tray::visibleBar(),side,ScalePx(10.f)};
+}
+static void ReportShellPanels() noexcept {
+    const auto now=GetTickCount64();
+    for(auto& panel:g_shellPanels.panels) {
+        if(!panel.window || panel.reported || now-panel.since<400) continue;
+        panel.reported=true;
+        RECT rect{};
+        if(!shellpanels::visible(panel.window,panel.pid) || !GetWindowRect(panel.window,&rect)) continue;
+        try {
+            const auto layout=ShellPanelLayout();
+            const auto kind=panel.kind;
+            std::ofstream out(g_configRoot/L"diagnostics"/L"runtime-windows.log",std::ios::app);
+            out<<"shell_panel="<<(kind==shellpanels::Kind::Start?"start":kind==shellpanels::Kind::Search?"search":
+                kind==shellpanels::Kind::QuickLink?"winx":"controls")
+               <<" eligible="<<panel.recognized<<" move_requests="<<panel.moves
+               <<" overlap_dock="<<placement::touches(shellpanels::box(rect),shellpanels::box(layout.dock),0)
+               <<" overlap_tray="<<placement::touches(shellpanels::box(rect),shellpanels::box(layout.bar),0)<<"\n";
+        } catch(...) {}
+    }
+}
 static DockDisplayMode DisplayMode() {
     if(g_behavior.mode==DockDisplayMode::AlwaysVisible && g_taskbarHidden) return DockDisplayMode::HideOnOverlap;
     if(g_behavior.mode==DockDisplayMode::Overlay || g_behavior.mode==DockDisplayMode::Reserve)
@@ -508,6 +535,7 @@ static void RefreshTaskbarLayout() {
     const bool now=taskbar::hidden();
     if(now!=g_taskbarHidden) {
         g_taskbarHidden=now;
+        if(!now) g_shellPanels.reset(g_hwnd);
         LayoutWindow();
         DrawDock();
     }
@@ -1366,7 +1394,8 @@ static void SendWindowsShortcut(WORD key, bool control = false) {
     inputs[count++] = keyInput(key, true);
     if (control) inputs[count++] = keyInput(VK_CONTROL, true);
     inputs[count++] = keyInput(VK_LWIN, true);
-    SendInput(count, inputs, sizeof(INPUT));
+    if(SendInput(count, inputs, sizeof(INPUT))==count && key=='X' && g_taskbarHidden)
+        g_shellPanels.quickUntil=GetTickCount64()+1000;
 }
 
 static bool SaveAllItems() {
@@ -2672,11 +2701,22 @@ static performance::ScanGate g_scanGate;
 
 static void CALLBACK OnWindowEvent(HWINEVENTHOOK, DWORD event, HWND window,
                                     LONG object, LONG child, DWORD, DWORD) {
-    if (!g_eventsEnabled || !window || g_scanGate.queued) return;
+    if (!g_eventsEnabled || !window) return;
     if (event >= EVENT_OBJECT_DESTROY) {
         if (object != OBJID_WINDOW || child != CHILDID_SELF) return;
         if (event != EVENT_OBJECT_DESTROY && GetAncestor(window, GA_ROOT) != window) return;
     }
+    // Handle every menu event before the slower, coalesced window scan.
+    if(g_taskbarHidden && !g_trayDockManuallyHidden) {
+        if(event==EVENT_OBJECT_DESTROY || event==EVENT_OBJECT_HIDE || event==EVENT_OBJECT_CLOAKED)
+            g_shellPanels.forget(window);
+        else if(event==EVENT_OBJECT_SHOW || event==EVENT_SYSTEM_MENUPOPUPSTART ||
+                event==EVENT_OBJECT_UNCLOAKED || event==EVENT_SYSTEM_FOREGROUND) {
+            if(!tray::popupShown(window)) g_shellPanels.notice(g_hwnd,window,ShellPanelLayout());
+        }
+    }
+    if(g_scanGate.queued || event==EVENT_SYSTEM_MENUPOPUPSTART ||
+       event==EVENT_OBJECT_CLOAKED || event==EVENT_OBJECT_UNCLOAKED) return;
     // Arm once per burst. Repeated events must not postpone the deadline.
     if (g_scanGate.schedule() && !SetTimer(g_hwnd, kScanTimer, 140, nullptr)) {
         g_scanGate.queued = false;
@@ -4751,8 +4791,15 @@ static void UpdateDockBehavior(HWND hwnd) {
     if (g_trayDockManuallyHidden) return;
 
     if(g_taskbarHidden) {
+        const bool panelOpen=g_shellPanels.active(hwnd,ShellPanelLayout());
         const bool full=tray::isFullscreen();
-        tray::tick(full,g_dockContextMenuOpen);
+        tray::tick(full,g_dockContextMenuOpen || panelOpen);
+        if(panelOpen && !full) {
+            g_overlapHideCandidateAt=0;
+            g_lastDockPointerAt=now;
+            SetDockVisibilityTarget(false,hwnd);
+            return;
+        }
         if(full && !g_dragging) {SetDockVisibilityTarget(true,hwnd);return;}
     }
     // Do not move the dock while one of its own menus/settings is being used.
@@ -6110,6 +6157,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
                 EndAnimationTimerResolution();
                 g_lastAnimationCounter.QuadPart = 0;
             }
+        } else if (wParam == shellpanels::Controller::timer) {
+            if(g_taskbarHidden && !g_trayDockManuallyHidden) {
+                g_shellPanels.tick(hwnd,ShellPanelLayout());
+                ReportShellPanels();
+            }
+            else g_shellPanels.reset(hwnd);
         } else if (wParam == kScanTimer) {
             KillTimer(hwnd, kScanTimer);
             if(g_taskbarHidden) taskbar::recheck();
@@ -6464,6 +6517,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         KillTimer(hwnd, 1);
         if (g_animationWaitableTimer) CancelWaitableTimer(g_animationWaitableTimer);
         windowevents::stop();
+        g_shellPanels.reset(hwnd);
         KillTimer(hwnd, kScanTimer);
         KillTimer(hwnd, 2);
         KillTimer(hwnd, kWindowPreviewTimerId);

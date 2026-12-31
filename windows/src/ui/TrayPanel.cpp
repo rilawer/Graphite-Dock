@@ -527,6 +527,7 @@ struct Panel {
             action->context=right;action->twice=twice;
             action->target=items[key];
             action->chevron=chevron;
+            action->menuGap=px(8);
             if(right) for(const auto& cell:cells) if(cell.key==key) {
                 action->cell=cell.rect;
                 action->cell.top=cell.rect.top<bar.top?grid.top:bar.top;
@@ -600,8 +601,9 @@ struct Panel {
         }
         // ShowContextMenu can stay blocked until the user dismisses the
         // app menu. Track it on the UI timer as well as on the worker.
-        HWND observed{};
-        if(!aborted && action->context && action->armed && !action->devicePopup && !action->ready &&
+        HWND observed=action->earlyPopup && transientMenu(action->earlyPopup,action->earlyPid)?
+            action->earlyPopup:nullptr;
+        if(!observed && !aborted && action->context && action->armed && !action->devicePopup && !action->ready &&
            action->openedFlyout.load() && !IsRectEmpty(&action->cell))
             observed=probeMenu(action->menus,action->point);
         if(!aborted && !action->ready && now<deadline && !action->devicePopup && !observed) return;
@@ -621,6 +623,11 @@ struct Panel {
             GetWindowThreadProcessId(popup,&pid);
             ok=true;
         }
+        if(observed && !aborted) {
+            popup=observed;pid=completed->earlyPopup==observed?completed->earlyPid:0;
+            if(!pid) GetWindowThreadProcessId(observed,&pid);
+            ok=pid!=0;
+        }
         if(!ok && !aborted && completed->context && completed->armed) {
             popup=probeMenu(completed->menus,completed->point);
             if(popup) GetWindowThreadProcessId(popup,&pid);
@@ -629,9 +636,9 @@ struct Panel {
             }
             ok=pid!=0;
         }
-        bool placed=completed->deviceMoved;
+        bool placed=completed->deviceMoved || completed->earlyMoved;
         if(ok && !aborted && completed->context && popup && !completed->devicePopup &&
-           !IsRectEmpty(&completed->cell) && transientMenu(popup,pid))
+           !completed->earlyPopup && !IsRectEmpty(&completed->cell) && transientMenu(popup,pid))
             placed=positionTrayMenu(popup,completed->cell,px(8));
         if(!logs.empty()) try {
             std::ofstream out(logs/L"runtime-windows.log",std::ios::app);
@@ -646,7 +653,7 @@ struct Panel {
                                     ready?completed->method:"timeout")
                <<" double="<<completed->twice<<" timeout="<<(!ready && !aborted && !ok)<<" ambiguous="<<completed->ambiguous
                <<" stage="<<completed->stage.load()<<" menu_pid="<<pid
-               <<" eject="<<(ejectRequestedAt!=0)<<" positioned="<<placed;
+               <<" eject="<<(ejectRequestedAt!=0)<<" positioned="<<placed<<" early_popup="<<bool(completed->earlyPopup);
             if(ready && completed->context) {
                 out<<" rebound="<<completed->rebound<<" target_pid="<<completed->resolvedPid
                    <<" target_id="<<completed->resolvedId<<" family="<<completed->menus.processes.size()<<" foreground="<<completed->foregroundGranted
@@ -1075,6 +1082,26 @@ void bindFrameTimer(HANDLE timer,unsigned hz) {
 }
 void advanceFrame() {
     if(!panel.fallbackTimer) panel.advance();
+}
+RECT visibleBar() {
+    if(!panel.window || panel.concealed || !IsWindowVisible(panel.window)) return {};
+    RECT rect=panel.bar;
+    MapWindowPoints(panel.window,nullptr,reinterpret_cast<POINT*>(&rect),2);
+    return rect;
+}
+// Called by the out-of-context WinEvent hook on the same thread as the
+// panel. Match the first new popup for this click, never its submenus.
+bool popupShown(HWND w) {
+    const auto job=panel.action;
+    if(!job || !job->context || job->earlyPopup || GetTickCount64()>=panel.deadline ||
+       ((GetAsyncKeyState(VK_ESCAPE)|GetAsyncKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_RBUTTON))&0x8000))
+        return false;
+    DWORD pid{};
+    GetWindowThreadProcessId(w,&pid);
+    if(!matchesNewPopup(*job,w,pid)) return false;
+    job->earlyPopup=w;job->earlyPid=pid;
+    job->earlyMoved=positionTrayMenu(w,job->cell,job->menuGap);
+    return true;
 }
 void tick(bool full,bool menu) {
     auto& p=panel;
