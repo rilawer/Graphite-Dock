@@ -283,11 +283,13 @@ static void EndAnimationTimerResolution() noexcept {
 }
 
 static unsigned g_refreshHz = 60;
+static HANDLE g_trayFrameTimer{};
 static void UpdateRefreshRate() {
     DEVMODEW mode{};
     mode.dmSize = sizeof(mode);
     g_refreshHz = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode)
         ? mode.dmDisplayFrequency : 60;
+    tray::bindFrameTimer(g_trayFrameTimer,g_refreshHz);
 }
 
 static UINT g_behaviorPeriod{};
@@ -6701,9 +6703,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     int messageResult = 0;
     bool quitRequested = false;
     if (g_animationWaitableTimer) {
+        // An independent one-shot timer advances the small tray surface only.
+        g_trayFrameTimer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                                TIMER_MODIFY_STATE|SYNCHRONIZE);
+        tray::bindFrameTimer(g_trayFrameTimer,g_refreshHz);
+        HANDLE timers[]{g_animationWaitableTimer,g_trayFrameTimer};
         while (!quitRequested) {
             const DWORD waitResult = MsgWaitForMultipleObjectsEx(
-                1, &g_animationWaitableTimer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                g_trayFrameTimer?2:1, timers, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if (waitResult == WAIT_FAILED) {
                 messageResult = -1;
                 break;
@@ -6725,6 +6732,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
             }
             if (quitRequested) break;
 
+            if(g_trayFrameTimer && (waitResult==WAIT_OBJECT_0+1 ||
+               WaitForSingleObject(g_trayFrameTimer,0)==WAIT_OBJECT_0)) tray::advanceFrame();
             const bool frameReady = (waitResult == WAIT_OBJECT_0) ||
                 (g_animationTimerRunning && g_animationTimerUsesWaitable &&
                  WaitForSingleObject(g_animationWaitableTimer, 0) == WAIT_OBJECT_0);
@@ -6754,6 +6763,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
     }
 
     tray::close();
+    tray::bindFrameTimer(nullptr,g_refreshHz);
+    if(g_trayFrameTimer) {CloseHandle(g_trayFrameTimer);g_trayFrameTimer=nullptr;}
     taskbar::disable();
     EndAnimationTimerResolution();
     activation::stop();

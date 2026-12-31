@@ -1,4 +1,5 @@
 #include "ui/TrayPanel.h"
+#include "ui/TrayClock.h"
 #include "platform/TraySource.h"
 #include "platform/TrayRules.h"
 #include "platform/TrayEvents.h"
@@ -42,7 +43,7 @@ void diagnose(const Job& job,bool initial) try {
     line<<"tray phase="<<(initial?"visible":"hidden")<<" hr=0x"<<std::hex<<job.com<<std::dec
         <<" original="<<job.original<<" registry="<<job.registry<<" keys="<<job.keys
         <<" matches="<<job.matches<<" probes="<<job.probes<<" accessible="<<job.accessible
-        <<" total="<<job.items.size()<<" success="<<job.success;
+        <<" filtered="<<job.filtered<<" merged="<<job.merged<<" total="<<job.items.size()<<" success="<<job.success;
     if(previous==line.str()) return;
     std::filesystem::create_directories(logs);
     std::ofstream out(logs/L"runtime-windows.log",std::ios::app);
@@ -90,11 +91,73 @@ struct Panel {
         scan.reset();refreshAt=0;
         keepUntil=GetTickCount64()+350;
     }
-    ULONGLONG fade{},hoverStart{};
+    HANDLE frameTimer{}; // UI loop owns the handle for the entire session
+    double period=frameInterval(60),due{},fade{},hoverStart{},transition{};
+    bool armed{},fallbackTimer{};
+    bool moving() const {return fade || hoverStart || transition;}
+    void stopFrames() {
+        if(fallbackTimer) KillTimer(window,4);
+        if(armed && frameTimer) CancelWaitableTimer(frameTimer);
+        armed=fallbackTimer=false;due=0;
+    }
+    bool schedule() {
+        if(armed) return true;
+        if(frameTimer) {
+            double now=frameTime();
+            due=nextFrame(due,now,period);
+            LARGE_INTEGER delay{};
+            delay.QuadPart=-std::max<LONGLONG>(1,static_cast<LONGLONG>((due-now)*10000));
+            if(SetWaitableTimer(frameTimer,&delay,0,nullptr,nullptr,FALSE)) {
+                armed=true;return true;
+            }
+        }
+        fallbackTimer=SetTimer(window,4,static_cast<UINT>(std::round(period)),nullptr)!=0;
+        armed=fallbackTimer;
+        return armed;
+    }
+    bool canAnimate() {
+#ifdef GRAPHITE_TRAY_TEST
+        return options.duration && frameTimer && schedule();
+#else
+        return options.duration && graphite::animations() && schedule();
+#endif
+    }
+    void advance() {
+        if(!window || !armed) return;
+        if(fallbackTimer) KillTimer(window,4);
+        armed=fallbackTimer=false;
+        const double now=frameTime();
+        if(transition) {
+            float t=elapsedFraction(now,transition,options.duration);
+            visibility=fadeFrom+((concealed?0.f:1.f)-fadeFrom)*(t*(2-t));
+            if(t>=1) {transition=0;if(concealed) ShowWindow(window,SW_HIDE);}
+        }
+        if(fade) {
+            float t=elapsedFraction(now,fade,options.duration);
+            progress=startProgress+((open?1.f:0.f)-startProgress)*(1-(1-t)*(1-t)*(1-t));
+            if(t>=1) {
+                fade=0;
+                if(closing) {closing=false;layout();} else backdrop();
+            }
+        }
+        if(hoverStart) {
+            highlight=elapsedFraction(now,hoverStart,100);
+            if(highlight>=1) hoverStart=0;
+        }
+        if(IsWindowVisible(window) && paint()) ValidateRect(window,nullptr);
+        if(!moving()) {due=0;return;}
+        if(!schedule()) {
+            fade=transition=hoverStart=due=0;
+            progress=open?1.f:0.f;highlight=1;visibility=concealed?0.f:1.f;
+            closing=false;
+            if(concealed) ShowWindow(window,SW_HIDE);
+            else {layout();InvalidateRect(window,nullptr,FALSE);}
+        }
+    }
     int previousHot=none;
     float progress{},startProgress{},highlight=1;
     bool closing{},concealed{};
-    ULONGLONG keepUntil{},transition{};
+    ULONGLONG keepUntil{};
     float visibility=1,fadeFrom=1;
     GlassPanel blurBar,blurGrid;
     int pending=none;
@@ -125,8 +188,8 @@ struct Panel {
         if(hide) {endMenu(true);clearHover();open=closing=false;progress=0;fade=0;}
         fadeFrom=visibility;
         if(hide) {cancelClick();blurBar.hide();blurGrid.hide();}
-        transition=GetTickCount64();
-        if(immediate || !options.duration || !graphite::animations() || !SetTimer(window,7,16,nullptr)) {
+        transition=frameTime();
+        if(immediate || !canAnimate()) {
             transition=0;visibility=hide?0.f:1.f;
         }
         if(!hide) {
@@ -145,14 +208,12 @@ struct Panel {
         open=show;
         closing=false;
         fade=0;
-#ifndef GRAPHITE_TRAY_TEST
-        if(options.duration && graphite::animations() && SetTimer(window,4,16,nullptr)) {
+        if(canAnimate()) {
             startProgress=progress;
-            fade=GetTickCount64();
+            fade=frameTime();
             closing=!show;
             return;
         }
-#endif
         progress=show?1.f:0.f;
     }
     void hover(int key) {
@@ -160,12 +221,10 @@ struct Panel {
         clearHover();
         hot=key;
         highlight=1;
-#ifndef GRAPHITE_TRAY_TEST
-        if(options.duration && graphite::animations() && SetTimer(window,4,16,nullptr)) {
-            hoverStart=GetTickCount64();
+        if(canAnimate()) {
+            hoverStart=frameTime();
             highlight=0;
         }
-#endif
         InvalidateRect(window,nullptr,FALSE);
     }
     DockBackBuffer buffer;
@@ -487,6 +546,10 @@ struct Panel {
         }
         cancelClick();
         lastKey=id;lastClick=now;lastSucceeded=false;
+        // Both Steam click types use one main-window action.
+        if(items[key].pid && identity(items[key])==Product::Steam && uniqueProduct(items,Product::Steam)==key) {
+            click(key,false);return;
+        }
         // A known frame can open immediately. For accessibility-only icons wait
         // for the system's double-click interval so Invoke is never sent twice.
         if(!items[key].self && (!items[key].pid || items[key].endpoint || handler(items[key].owner,items[key].id)!=Handler::Other) && SetTimer(window,clickTimer,GetDoubleClickTime(),nullptr)) {
@@ -598,7 +661,8 @@ struct Panel {
     }
     void update() {
         pollAction();
-        if(!window) return;
+        // Keep list replacement, layout and device reads out of an active fade.
+        if(!window || fade || transition) return;
         auto now=GetTickCount64();
         auto old=status;
         status.read();
@@ -665,6 +729,7 @@ struct Panel {
         layout();
     }
     void release() {
+        stopFrames();
         endMenu(true);cancelClick();lastClick=lastKey=0;retryDouble=lastSucceeded=false;
         blurBar.destroy();blurGrid.destroy();
         clearHover();
@@ -674,7 +739,7 @@ struct Panel {
         action.reset();scan.reset();
         items.clear();cells.clear();
         devices.reset();painter={};buffer.reset();deviceAt=0;visible=0;dragging=false;
-        concealed=false;keepUntil=transition=0;visibility=1;
+        concealed=false;keepUntil=0;transition=0;visibility=1;
         previousHot=none;fade=hoverStart=0;highlight=1;progress=0;closing=false;
         open=false;page=0;refreshAt=0;down=none;
         window=dock=nullptr;
@@ -739,33 +804,9 @@ LRESULT CALLBACK procedure(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
             p.cancelClick();if(key>=0) p.click(key,false);
             return 0;
         }
-        if(w==7) {
-            float v=std::min(1.f,(GetTickCount64()-p.transition)/float(std::max(1,options.duration)));
-            p.visibility=p.fadeFrom+((p.concealed?0.f:1.f)-p.fadeFrom)*(v*(2-v));
-            if(v>=1) {KillTimer(hwnd,7);p.transition=0;if(p.concealed) ShowWindow(hwnd,SW_HIDE);}
-            InvalidateRect(hwnd,nullptr,FALSE);return 0;
-        }
-
         if(w==5){KillTimer(hwnd,5);p.clearHover();return 0;}
         if(w==resultTimer) {p.pollAction();return 0;}
-        if(w==4) {
-            auto now=GetTickCount64();
-            if(p.fade) {
-                float t=std::min(1.f,(now-p.fade)/float(std::max(1,options.duration)));
-                p.progress=p.startProgress+((p.open?1.f:0.f)-p.startProgress)*(1-(1-t)*(1-t)*(1-t));
-                if(t>=1) {
-                    p.fade=0;
-                    if(p.closing) {p.closing=false;p.layout();} else p.backdrop();
-                }
-            }
-            if(p.hoverStart) {
-                p.highlight=std::min(1.f,(now-p.hoverStart)/100.f);
-                if(p.highlight>=1) p.hoverStart=0;
-            }
-            if(!p.fade && !p.hoverStart) KillTimer(hwnd,4);
-            InvalidateRect(hwnd,nullptr,FALSE);
-            return 0;
-        }
+        if(w==4) {if(p.fallbackTimer) p.advance();return 0;}
         if(w==leaveTimer && p.open) {
             POINT pos{};
             GetCursorPos(&pos); ScreenToClient(hwnd,&pos);
@@ -894,6 +935,36 @@ bool checkFrames() {
     }
     options={};
     p.testDpi=0;p.animate(false);p.layout();
+    HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                        TIMER_MODIFY_STATE|SYNCHRONIZE);
+    if(!timer) return false;
+    bindFrameTimer(timer,144);
+    for(bool show:{true,false}) {
+        p.animate(show);p.resetLayout();
+        const auto initial=p.size();
+        p.update();
+        if(!p.fade || !p.armed || p.size()!=initial) return false;
+        int steps=0;
+        while(p.armed && ++steps<100) {
+            if(WaitForSingleObject(timer,1000)!=WAIT_OBJECT_0) return false;
+            const float previousProgress=p.progress;
+            advanceFrame();
+            if((show && p.progress<previousProgress) || (!show && p.progress>previousProgress) ||
+               !p.paint()) return false;
+        }
+        if(p.moving() || p.armed || p.closing || p.progress!=(show?1.f:0.f) ||
+           WaitForSingleObject(timer,20)!=WAIT_TIMEOUT) return false;
+    }
+    p.animate(true);p.layout();
+    if(WaitForSingleObject(timer,1000)!=WAIT_OBJECT_0) return false;
+    advanceFrame();
+    const float interrupted=p.progress;
+    p.animate(false);
+    if(p.startProgress!=interrupted) return false;
+    p.stopFrames();
+    bindFrameTimer(nullptr,60);
+    CloseHandle(timer);
+    p.animate(false);p.layout();
     return true;
 }
 #endif
@@ -943,6 +1014,12 @@ void configure(Options value) {
     panel.cancelClick();panel.painter.images.clear();
     panel.arrange();panel.resetLayout();
     if(!options.automatic && !fullscreen()) panel.conceal(false);
+}
+void bindFrameTimer(HANDLE timer,unsigned hz) {
+    panel.frameTimer=timer;panel.period=frameInterval(hz);
+}
+void advanceFrame() {
+    if(!panel.fallbackTimer) panel.advance();
 }
 void tick(bool full,bool menu) {
     auto& p=panel;

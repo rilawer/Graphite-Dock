@@ -1,6 +1,8 @@
 #include "platform/TraySource.h"
 #include "platform/TrayRules.h"
 #include "platform/TrayFrames.h"
+#include "platform/TrayCleanup.h"
+#include "platform/TraySteam.h"
 #include <ole2.h>
 #include <dwmapi.h>
 #include "platform/TrayLookup.h"
@@ -202,7 +204,7 @@ std::vector<Button> buttons(Job& job,bool overflowOnly=false) {
                 if(!text) continue;
                 auto name=clean(text);
                 SysFreeString(text);
-                if(name.empty() || name==L"Graphite Dock") continue;
+                if(name.empty() || name==L"Graphite Dock" || explorerLabel(name)) continue;
                 bool duplicate=std::any_of(result.begin(),result.end(),[&](const Button& old) {
                     BOOL same{};
                     return old.name==name && SUCCEEDED(automation->CompareElements(
@@ -524,6 +526,7 @@ bool activate(Job& job) {
     const auto t=registration(job);
     job.resolvedPid=t.pid;job.resolvedId=t.id;job.route=handlerName(handler(t.owner,t.id));
     if(t.owner && !liveOwner(t.owner,t.pid)) {job.method="owner-changed";return false;}
+    if(steam::open(job)) return true;
     MenuWatch watch(job,t);
     auto stopped=[&] {
         return job.cancelled || (job.context && GetTickCount64()>=job.started+Job::menuBudget-100) ||
@@ -624,11 +627,13 @@ void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
                     std::vector<lookup::ArtRecord> art;
                     lookup::append(job,running,art);
                     if(!job.cancelled) supplement(job,running);
+                    cleanNotifications(job,explorerPid());
                     for(auto& item:job.items) {
                         if(job.cancelled) break;
                         if(!item.icon) lookup::decorate(item,art,running);
                     }
                 }
+                else if(!job.cancelled) cleanNotifications(job,explorerPid());
                 std::stable_partition(job.items.begin(),job.items.end(),[](auto& item){return item.promoted;});
                 for(auto& item:job.items) {
                     if(job.cancelled) break;

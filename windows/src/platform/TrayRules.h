@@ -24,6 +24,15 @@ inline std::wstring clean(const std::wstring& value) {
     }
     return result;
 }
+inline bool explorerLabel(std::wstring text) {
+    text.erase(0,text.find_last_of(L"\\/")+1);
+    for(auto& c:text) {
+        if(c>=L'A' && c<=L'Z') c+=L'a'-L'A';
+        if(c>=L'А' && c<=L'Я') c+=L'а'-L'А';
+    }
+    return text==L"explorer" || text==L"explorer.exe" || text==L"windows explorer" ||
+           text==L"file explorer" || text==L"проводник" || text==L"проводник windows";
+}
 // Artwork hints never select a process or route a click.
 enum class Artwork { Generic, Eject, Nvidia, Security, Music, Bluetooth };
 inline Artwork artwork(std::wstring text) {

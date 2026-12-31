@@ -1,10 +1,10 @@
 # Graphite Dock for Windows 11
 
-**0.31.11 · Windows 11 x64 · C++20**
+**0.31.12 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
-Version 0.31.11 checks the visible bounds of maximized windows after taskbar replacement. The tray uses cached shell images or vector symbols when no live icon is available. The dock attempts to position the standard Safely Remove Hardware menu above its icon. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
+Version 0.31.12 filters Explorer placeholders and duplicate tray entries, restores the Steam client on left click, and schedules tray animation at the display refresh rate. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
 
 ## Taskbar replacement (experimental)
 

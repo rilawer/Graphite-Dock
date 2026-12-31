@@ -1,5 +1,6 @@
 #include "platform/TrayRules.h"
 #include <cassert>
+#include "ui/TrayClock.h"
 #include "ui/TrayOptions.h"
 struct Named {std::wstring name;};
 int main(){
@@ -10,6 +11,22 @@ int main(){
     assert(artwork(L"Safely Remove Hardware and Eject Media")==Artwork::Eject);
     assert(artwork(L"NVIDIA Settings")==Artwork::Nvidia);
     assert(artwork(L"Безопасность Windows")==Artwork::Security);
+    assert(explorerLabel(L"C:\\Windows\\EXPLORER.exe"));
+    assert(explorerLabel(L"Проводник Windows"));
+    assert(!explorerLabel(L"Process Explorer") && !explorerLabel(L"ExplorerPatcher"));
+    for(auto hz:{60u,120u,144u,165u,240u}) {
+        auto step=frameInterval(hz);
+        double due=0;
+        for(unsigned i=1;i<=hz;++i) {
+            due=nextFrame(due,due?due+.25:1000,step);
+            assert(std::abs(due-(1000+i*step))<.00001);
+        }
+        auto late=nextFrame(due,due+step*4.5,step);
+        assert(std::abs(late-due-5*step)<.00001);
+    }
+    assert(frameInterval(0)==frameInterval(60));
+    assert(elapsedFraction(1000,1000,165)==0 && elapsedFraction(1167,1000,165)==1);
+    assert(elapsedFraction(1082.5,1000,165)==0.5f);
     assert(artwork(L"Other")==Artwork::Generic);
     assert(Options{}.topmost && !Options{}.automatic);
     for(const auto& opt:{Options{},Options{32,20,68,100,22,400,true,false,true},

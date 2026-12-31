@@ -58,6 +58,7 @@ struct Search {
     HWND frame{};
     DWORD pid{};
     int best{},ties{};
+    bool steamMain{};
 };
 inline BOOL CALLBACK visit(HWND w,LPARAM param) {
     auto& m=*reinterpret_cast<Search*>(param);
@@ -75,6 +76,7 @@ inline BOOL CALLBACK visit(HWND w,LPARAM param) {
     wchar_t title[512]{},cls[128]{};
     GetWindowTextW(w,title,512);
     GetClassNameW(w,cls,128);
+    if(m.steamMain && (!IsWindowVisible(w) || _wcsicmp(title,L"Steam"))) return TRUE;
     if(!known && !title[0]) return TRUE;
     // Exclude the invisible tool hosts used by browsers and frameworks.
     if(!known && (!(style&(WS_CAPTION|WS_THICKFRAME)) && !(ex&WS_EX_APPWINDOW) &&

@@ -41,7 +41,7 @@ struct Job {
     bool action{},context{},success{},twice{};
     HRESULT com=E_PENDING;
     LONG registry=-1;
-    unsigned keys{},matches{},probes{};
+    unsigned keys{},matches{},probes{},filtered{},merged{};
     size_t original{},accessible{};
     Item target;
     std::shared_ptr<Endpoint> chevron;

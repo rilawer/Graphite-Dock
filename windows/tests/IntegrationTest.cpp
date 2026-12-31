@@ -4,6 +4,8 @@
 #include "platform/TrayEvents.h"
 #include "platform/TrayLookup.h"
 #include <iostream>
+#include "platform/TrayCleanup.h"
+#include "platform/TraySteam.h"
 
 bool activateFrame(HWND hwnd,DWORD pid,bool remembered=true,bool twice=false) {
     auto job=std::make_shared<tray::Job>();
@@ -224,7 +226,64 @@ void testStaleFrame() {
     for(auto keep:{RECT{0,48,1920,1032},RECT{80,80,900,740},RECT{0,160,1920,1080}})
         assert(!taskbar::staleFrame(keep,keep,screen,screen,96,48,result));
 }
+void testCleanup() {
+    using namespace tray;
+    Job scan;
+    auto push=[&](const wchar_t* name,DWORD pid,const wchar_t* path,UINT id) {
+        Item t;
+        t.name=name;t.image=path;t.pid=pid;t.id=id;
+        t.owner=pid?reinterpret_cast<HWND>(static_cast<UINT_PTR>(pid)):nullptr;
+        scan.items.push_back(t);
+    };
+    push(L"Explorer",41,L"explorer.exe",1);
+    push(L"Проводник",0,L"",0);
+    push(L"Безопасное извлечение устройств и дисков",41,L"explorer.exe",2);
+    push(L"Safely Remove Hardware and Eject Media",0,L"",0);
+    scan.items.back().promoted=true;
+    push(L"Bluetooth",41,L"explorer.exe",3);
+    push(L"Safely Remove Hardware",42,L"DeviceTool.exe",1);
+    push(L"Same label",43,L"tool.exe",1);
+    push(L"Same label",43,L"tool.exe",2);
+    push(L"Changed title",43,L"tool.exe",2);
+    push(L"Another",44,L"test.exe",2);
+    scan.items.back().guid.Data1=19;
+    push(L"Same registration",45,L"test.exe",3);
+    scan.items.back().guid.Data1=19;
+    cleanNotifications(scan,41);
+    assert(scan.filtered==2 && scan.merged==3 && scan.items.size()==6);
+    assert(scan.items[0].pid==41 && scan.items[0].promoted && scan.items[1].name==L"Bluetooth");
+    assert(scan.items[2].pid==42 && scan.items[3].id==1 && scan.items[4].id==2);
+}
+void testSteam() {
+    using namespace tray;
+    Job job;
+    auto pid=GetCurrentProcessId();
+    job.target.name=L"Steam";job.target.pid=pid;job.allowAlias=true;
+    assert(steam::eligible(job,L"C:\\Steam\\Steam.exe"));
+    assert(!steam::eligible(job,L"steamwebhelper.exe"));
+    job.context=true;
+    assert(!steam::eligible(job,L"steam.exe"));
+    job.context=false;job.ambiguous=true;
+    assert(!steam::eligible(job,L"steam.exe"));
+    job.ambiguous=false;
+    HWND main=CreateWindowExW(WS_EX_APPWINDOW,L"STATIC",L"Steam",WS_OVERLAPPEDWINDOW,
+        20,20,600,350,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    HWND other=CreateWindowExW(WS_EX_APPWINDOW,L"STATIC",L"Friends",WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+        20,20,350,240,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    assert(main && other);
+    const std::map<DWORD,std::wstring> group{{pid,frames::pathOf(pid)}};
+    int calls=0;
+    assert(steam::show(job,group,[&]{++calls;ShowWindow(main,SW_SHOW);return true;}));
+    assert(calls==1 && IsWindowVisible(main) && strcmp(job.method,"steam-requested"));
+    ShowWindow(main,SW_HIDE);
+    assert(!steam::show(job,group,[&]{++calls;return false;}));
+    assert(calls==2);
+    job.cancelled=true;
+    assert(!steam::show(job,group,[&]{++calls;return true;}) && calls==2);
+    DestroyWindow(main);DestroyWindow(other);
+}
 int main() {
+    testCleanup();testSteam();
     testSnapshot();testStaleFrame();
     testEvents(true);testEvents(false);testMenuTracking();testDelayedMenu();testDiscordGuid();testEmptyTray();
     RECT s{0,0,1920,1080};
