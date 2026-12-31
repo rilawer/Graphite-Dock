@@ -148,11 +148,13 @@ inline HICON cachedIcon(const Key& key) {
     bytes.resize(count);
     return decodeIcon(bytes);
 }
-inline int artIndex(const std::vector<ArtRecord>& records,const std::wstring& label) {
+inline int artIndex(const std::vector<ArtRecord>& records,const std::wstring& label,
+                    const std::wstring& image={}) {
     const auto type=artwork(label);
     int best=0,index=-1;
     for(size_t i=0;i<records.size();++i) {
         auto& r=records[i];
+        if(!image.empty() && _wcsicmp(image.c_str(),r.path.c_str())) continue;
         const int score=!label.empty() && !_wcsicmp(label.c_str(),r.label.c_str())?2:
                         type!=Artwork::Generic && type==r.type?1:0;
         if(score>best) {best=score;index=static_cast<int>(i);}
@@ -163,21 +165,22 @@ inline int artIndex(const std::vector<ArtRecord>& records,const std::wstring& la
 // Never create an item from history. A live UIA button can borrow artwork
 // without acquiring a stale PID, GUID, executable path or click handler.
 inline void decorate(Item& item,const std::vector<ArtRecord>& records,const Processes& running) {
-    if(item.icon) return;
-    auto index=artIndex(records,item.name);
+    if(item.icon && item.source>=IconSource::Snapshot) return;
+    auto index=artIndex(records,item.name,item.image);
     if(index>=0) {
         Key key;
         auto path=std::wstring(L"Control Panel\\NotifyIconSettings\\")+records[index].key;
         if(RegOpenKeyExW(HKEY_CURRENT_USER,path.c_str(),0,KEY_READ,&key.value)==ERROR_SUCCESS)
-            if(auto h=cachedIcon(key)) {item.icon.reset(h,DestroyIcon);return;}
+            if(auto h=cachedIcon(key)) {item.takeIcon(h,IconSource::Snapshot);return;}
     }
+    if(item.icon) return;
     auto type=artwork(item.name);
     if(type==Artwork::Eject) {
         wchar_t system[MAX_PATH]{};
         auto n=GetSystemDirectoryW(system,MAX_PATH);
         HICON icon{};
         if(n && n<MAX_PATH && ExtractIconExW((std::wstring(system)+L"\\hotplug.dll").c_str(),0,&icon,nullptr,1)==1 && icon) {
-            item.icon.reset(icon,DestroyIcon);return;
+            item.takeIcon(icon,IconSource::File);return;
         }
     }
     for(auto& entry:running) {
@@ -186,7 +189,7 @@ inline void decorate(Item& item,const std::vector<ArtRecord>& records,const Proc
            (index>=0 && _wcsicmp(records[index].path.c_str(),file.c_str()))) continue;
         SHFILEINFOW info{};
         if(SHGetFileInfoW(file.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON) && info.hIcon) {
-            item.icon.reset(info.hIcon,DestroyIcon);return;
+            item.takeIcon(info.hIcon,IconSource::File);return;
         }
     }
 }
@@ -253,9 +256,9 @@ inline void append(Job& job,Processes& running,std::vector<ArtRecord>& records) 
             };
             if(std::none_of(job.items.begin(),job.items.end(),same)) {
                 SHFILEINFOW info{};
-                if(auto icon=cachedIcon(k)) item.icon.reset(icon,DestroyIcon);
+                if(auto icon=cachedIcon(k)) item.takeIcon(icon,IconSource::Snapshot);
                 else if(SHGetFileInfoW(app.image.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON))
-                    item.icon.reset(info.hIcon,DestroyIcon);
+                    item.takeIcon(info.hIcon,IconSource::File);
                 job.items.push_back(std::move(item));
             }
             break;

@@ -20,6 +20,7 @@ inline DWORD explorerPid() {
 #endif
 }
 struct Endpoint;
+enum class IconSource { None, File, Snapshot, Live };
 struct Item {
     std::shared_ptr<Endpoint> endpoint;
     std::wstring name,image;
@@ -30,6 +31,15 @@ struct Item {
     GUID guid{};
     bool promoted{},self{},supplemental{},guidHost{};
     unsigned long long fingerprint{};
+    IconSource source{};
+    void takeIcon(HICON h,IconSource from) {
+        if(!h) return;
+        icon.reset(h,DestroyIcon);source=from;
+    }
+    void preferIcon(const Item& other) {
+        if(!other.icon || (icon && source>=other.source)) return;
+        icon=other.icon;source=other.source;fingerprint=other.fingerprint;
+    }
 };
 struct MenuTargets {
     std::vector<DWORD> processes;
@@ -64,7 +74,10 @@ struct Job {
     DWORD menuPid{},postError{},resolvedPid{};
     UINT resolvedId{};
     const char* route="shell";
-    bool rebound{};
+    bool rebound{},deferredHidden{};
+#ifdef GRAPHITE_SHELL_TEST
+    HRESULT (*testContext)(){};
+#endif
     MenuTargets menus;
     MenuTargets device;
     std::atomic<ULONGLONG> deviceRequest{};

@@ -170,6 +170,37 @@ void testEmptyTray() {
     assert(job->ready && button && !IsWindowVisible(root));
     assert(job->accessible==0 && job->bridges && job->expandedButtons==1);
     assert(job->freshAttempt && job->aliasMatch && job->menuResult!=E_PENDING);
+    // A second click sees the existing button under a hidden flyout. Simulate
+    // an asynchronous provider while retaining real Windows UIA discovery.
+    static std::atomic<int> requests{};
+    static std::atomic<ULONGLONG> requestedAt{};
+    auto repeat=std::make_shared<tray::Job>();
+    repeat->target=job->target;repeat->point=job->point;
+    repeat->context=repeat->action=repeat->allowAlias=true;
+    repeat->testContext=[]()->HRESULT {
+        ++requests;
+        if(!IsWindowVisible(tray::testFlyout)) return E_FAIL;
+        requestedAt=GetTickCount64();
+        return S_OK;
+    };
+    HWND popup=CreateWindowExW(WS_EX_TOOLWINDOW,L"Chrome_WidgetWin_2",L"",WS_POPUP,
+        -4000,-4000,160,200,nullptr,nullptr,instance,nullptr);
+    assert(popup);
+    tray::submit(repeat);
+    end=GetTickCount64()+4800;
+    while((!repeat->ready || IsWindowVisible(root)) && GetTickCount64()<end) {
+        MSG m{};
+        while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&m);
+        if(requestedAt.load() && GetTickCount64()>=requestedAt.load()+130 && !IsWindowVisible(popup)) {
+            assert(IsWindowVisible(root));
+            ShowWindow(popup,SW_SHOWNOACTIVATE);
+        }
+        Sleep(3);
+    }
+    assert(repeat->ready && requests==1 && repeat->success && repeat->popup==popup);
+    assert(!repeat->cachedAttempt && repeat->freshAttempt && !IsWindowVisible(root));
+    assert(IsWindowVisible(popup));
+    DestroyWindow(popup);
     // If the user opened the flyout, a lookup miss must leave it visible.
     ShowWindow(root,SW_SHOWNOACTIVATE);
     auto miss=std::make_shared<tray::Job>();
@@ -254,6 +285,42 @@ void testCleanup() {
     assert(scan.items[0].pid==41 && scan.items[0].promoted && scan.items[1].name==L"Bluetooth");
     assert(scan.items[2].pid==42 && scan.items[3].id==1 && scan.items[4].id==2);
 }
+void testIconPriority() {
+    using namespace tray;
+    Item live;
+    live.pid=41;live.owner=GetDesktopWindow();live.id=42;
+    live.name=L"Steam";live.image=L"C:\\Steam\\Steam.exe";live.guid.Data1=19;
+    live.takeIcon(CopyIcon(LoadIconW(nullptr,IDI_INFORMATION)),IconSource::Live);
+    assert(live.icon);
+    auto fallback=live;
+    fallback.supplemental=true;fallback.owner=nullptr;
+    fallback.takeIcon(CopyIcon(LoadIconW(nullptr,IDI_APPLICATION)),IconSource::File);
+    assert(fallback.icon && fallback.icon!=live.icon);
+    auto cache=fallback;
+    cache.takeIcon(CopyIcon(LoadIconW(nullptr,IDI_WARNING)),IconSource::Snapshot);
+    assert(sameRegistration(live,fallback));
+    for(bool reverse:{false,true}) {
+        Job scan;
+        scan.items={fallback,cache,live};
+        if(reverse) std::reverse(scan.items.begin(),scan.items.end());
+        cleanNotifications(scan,90);
+        assert(scan.items.size()==1 && scan.items.front().icon==live.icon);
+        assert(scan.items.front().owner==live.owner && scan.items.front().source==IconSource::Live);
+    }
+    fallback.preferIcon(cache);
+    assert(fallback.icon==cache.icon);
+    fallback.preferIcon(live);
+    assert(fallback.icon==live.icon);
+    fallback.pid++;
+    assert(!sameRegistration(live,fallback));
+    fallback.pid=live.pid;fallback.guid.Data1++;
+    assert(!sameRegistration(live,fallback));
+    std::vector<lookup::ArtRecord> records{{L"A",live.image,L"Steam",Artwork::Generic},
+        {L"B",L"C:\\Another.exe",L"Steam",Artwork::Generic}};
+    assert(lookup::artIndex(records,L"Steam")==-1);
+    assert(lookup::artIndex(records,L"Steam",live.image)==0);
+    assert(lookup::artIndex(records,L"Steam",L"C:\\Unknown.exe")==-1);
+}
 void testSteam() {
     using namespace tray;
     Job job;
@@ -283,7 +350,7 @@ void testSteam() {
     DestroyWindow(main);DestroyWindow(other);
 }
 int main() {
-    testCleanup();testSteam();
+    testCleanup();testIconPriority();testSteam();
     testSnapshot();testStaleFrame();
     testEvents(true);testEvents(false);testMenuTracking();testDelayedMenu();testDiscordGuid();testEmptyTray();
     RECT s{0,0,1920,1080};

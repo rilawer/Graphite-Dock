@@ -9,6 +9,8 @@ namespace {
 int count=29,actions=0;
 bool right=false,succeed=true,twice=false,accessibleOnly=false;
 std::wstring last;
+bool steamFixture{};
+std::shared_ptr<tray::Job> pendingOpen;
 }
 namespace tray {
 bool checkFrames();
@@ -19,11 +21,12 @@ void submit(const std::shared_ptr<Job>& job) {
         right=job->context;twice=job->twice;
         last=job->target.name;
         job->success=succeed;
+        if(steamFixture && !right) {pendingOpen=job;return;}
     } else {
         for(int i=0;i<count;++i) {
             Item entry;
             entry.promoted=count>3 && i==0;
-            entry.name=std::to_wstring(i);
+            entry.name=steamFixture && !i ? L"Steam" : std::to_wstring(i);
             entry.pid=accessibleOnly?0:0xffff0000u+static_cast<DWORD>(i);
             entry.icon.reset(CopyIcon(LoadIconW(nullptr,i%3==0?IDI_APPLICATION:i%3==1?IDI_INFORMATION:IDI_WARNING)),DestroyIcon);
             job->items.push_back(std::move(entry));
@@ -154,6 +157,19 @@ int main() {
     assert(!(GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TOPMOST));
     tray::configure({});tray::setIcon(nullptr);tray::close();
     count=29;
+    // A long-running restore must not swallow a right click.
+    steamFixture=true;
+    tray::sync(owner,true,{});tray::sync(owner,true,{});
+    window=FindWindowW(L"GraphiteDock.TrayPanel",nullptr);
+    before=actions;
+    press(WM_LBUTTONDOWN,WM_LBUTTONUP);
+    assert(pendingOpen && !pendingOpen->ready && !right && actions==before+1);
+    press(WM_RBUTTONDOWN,WM_RBUTTONUP);
+    assert(pendingOpen->cancelled && right && last==L"Steam" && actions==before+2);
+    pendingOpen->ready=true;
+    tray::sync(owner,true,{});
+    assert(actions==before+2);
+    tray::close();pendingOpen.reset();steamFixture=false;
     auto self=GetCurrentProcess();
     GdiFlush();
     auto gdi=GetGuiResources(self,GR_GDIOBJECTS),user=GetGuiResources(self,GR_USEROBJECTS);

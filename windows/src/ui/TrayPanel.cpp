@@ -1,6 +1,7 @@
 #include "ui/TrayPanel.h"
 #include "ui/TrayClock.h"
 #include "platform/TraySource.h"
+#include "platform/TrayCleanup.h"
 #include "platform/TrayRules.h"
 #include "platform/TrayEvents.h"
 #include "platform/DeviceMenu.h"
@@ -509,7 +510,15 @@ struct Panel {
             PostMessageW(dock,right?requestMenu:requestSettings,0,0);
             return;
         }
-        else if(key>=0 && key<size() && !action) {
+        else if(key>=0 && key<size()) {
+            // A left-click worker may still be waiting for Steam to surface.
+            // A new context click owns its own request and timeout.
+            if(right && action && !action->context) {
+                action->cancelled=true;action.reset();
+                KillTimer(window,resultTimer);
+                retryDouble=false;
+            }
+            if(action) return;
             const bool ambiguous=uniqueIndex(items,items[key].name)!=key;
             action=std::make_shared<Job>();
             action->action=true;
@@ -611,6 +620,7 @@ struct Panel {
             out<<"tray action="<<(completed->context?"menu":"open")<<" pid="<<t.pid
                <<" app="<<productName(identity(t))<<" handler="<<(ready?completed->route:handlerName(handler(t.owner,t.id)))
                <<" elapsed_ms="<<now-completed->started<<" success="<<(ok && !aborted)
+               <<" icon_source="<<static_cast<int>(t.source)
                <<" guid="<<(t.guid!=GUID_NULL)<<" guid_host="<<t.guidHost
                <<" owner="<<bool(t.owner)<<" id="<<t.id<<" cached="<<bool(t.endpoint)
                <<" method="<<(aborted?"cancelled":ok && (!ready || !completed->success)?"observed-on-return":
@@ -624,6 +634,7 @@ struct Panel {
                    <<" posted="<<completed->nativeSent<<" post_error="<<completed->postError
                    <<" cache_call="<<completed->cachedAttempt<<" fresh_call="<<completed->freshAttempt
                    <<" alias="<<completed->aliasMatch<<" rect="<<completed->boundsMatch
+                   <<" hidden_deferred="<<completed->deferredHidden
                    <<" buttons="<<completed->accessible<<" bridges="<<completed->bridges
                    <<" overflow="<<completed->overflowButtons<<" expand="<<completed->expansion
                    <<" expanded_buttons="<<completed->expandedButtons<<" uia=0x"<<std::hex<<static_cast<unsigned long>(completed->menuResult);
@@ -714,6 +725,12 @@ struct Panel {
                             oldItem.pid==item.pid && oldItem.id==item.id && oldItem.owner==item.owner &&
                             oldItem.guid==item.guid && oldItem.self==item.self && oldItem.image==item.image;
                     });
+                    if(it==oldItems.end()) {
+                        it=std::find_if(oldItems.begin(),oldItems.end(),[&](const Item& previousItem){
+                            return sameRegistration(item,previousItem);
+                        });
+                    }
+                    if(it!=oldItems.end() && sameRegistration(item,*it)) item.preferIcon(*it);
                     if(!item.endpoint && it!=oldItems.end() && it->endpoint) {
                         auto brand=identity(item);
                         if(sameLabel(it->name,item.name,brand,uniqueProduct(items,brand)==i))

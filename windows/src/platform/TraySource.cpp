@@ -19,6 +19,7 @@ namespace tray {
 struct Endpoint {
     Microsoft::WRL::ComPtr<IGlobalInterfaceTable> table;
     DWORD cookie{},shell{};
+    bool overflow{};
     std::wstring name;
     ~Endpoint(){if(table && cookie) table->RevokeInterfaceFromGlobal(cookie);}
 };
@@ -89,7 +90,7 @@ public:
             item.name=leaf?leaf+1:data->image;
         }
         if(item.name.empty()) return S_OK;
-        item.icon.reset(CopyIcon(data->icon),[](HICON h){if(h) DestroyIcon(h);});
+        item.takeIcon(CopyIcon(data->icon),IconSource::Live);
         if(data->image) item.image=data->image;
         item.owner=data->window;
         item.pid=pid;
@@ -123,6 +124,7 @@ std::vector<Item> snapshot(HRESULT& result) {
 struct Button {
     std::wstring name;
     ComPtr<IUIAutomationElement> element;
+    bool overflow{};
 };
 std::shared_ptr<Endpoint> retain(const Button& button);
 
@@ -212,7 +214,7 @@ std::vector<Button> buttons(Job& job,bool overflowOnly=false) {
                 });
                 if(duplicate) continue;
                 if(flyout) ++job.overflowButtons;
-                result.push_back({std::move(name),std::move(entry)});
+                result.push_back({std::move(name),std::move(entry),flyout});
             }
         };
         auto before=result.size();
@@ -318,7 +320,7 @@ unsigned long long fingerprint(HICON icon) {
 std::shared_ptr<Endpoint> retain(const Button& button) {
     auto link=std::make_shared<Endpoint>();
     link->shell=explorerPid();
-    link->name=button.name;
+    link->name=button.name;link->overflow=button.overflow;
     if(!link->shell || FAILED(CoCreateInstance(CLSID_StdGlobalInterfaceTable,nullptr,CLSCTX_INPROC_SERVER,
         IID_PPV_ARGS(link->table.GetAddressOf()))) ||
         FAILED(link->table->RegisterInterfaceInGlobal(button.element.Get(),__uuidof(IUIAutomationElement),
@@ -384,7 +386,7 @@ void supplement(Job& job,lookup::Processes& running) {
             if(item.pid) {
                 SHFILEINFOW info{};
                 if(SHGetFileInfoW(item.image.c_str(),0,&info,sizeof(info),SHGFI_ICON|SHGFI_LARGEICON))
-                    item.icon.reset(info.hIcon,DestroyIcon);
+                    item.takeIcon(info.hIcon,IconSource::File);
             }
         }
         job.items.push_back(std::move(item));
@@ -403,6 +405,10 @@ bool invokeButton(Job& job,ComPtr<IUIAutomationElement> button) {
             if(FAILED(job.menuResult) || job.cancelled) return false;
             job.stage="shell-request";
             if(!signalDevice()) return false;
+#ifdef GRAPHITE_SHELL_TEST
+            if(job.testContext) job.menuResult=job.testContext();
+            else
+#endif
             job.menuResult=element->ShowContextMenu();
             return job.menuResult==S_OK;
         }
@@ -526,7 +532,7 @@ bool activate(Job& job) {
     const auto t=registration(job);
     job.resolvedPid=t.pid;job.resolvedId=t.id;job.route=handlerName(handler(t.owner,t.id));
     if(t.owner && !liveOwner(t.owner,t.pid)) {job.method="owner-changed";return false;}
-    if(steam::open(job)) return true;
+    if(!job.context && steam::open(job)) return true;
     MenuWatch watch(job,t);
     auto stopped=[&] {
         return job.cancelled || (job.context && GetTickCount64()>=job.started+Job::menuBudget-100) ||
@@ -548,21 +554,51 @@ bool activate(Job& job) {
         }
     }
     if(!job.ambiguous && !stopped()) {
-        auto attempt=[&](ComPtr<IUIAutomationElement> button,bool cached) {
+        auto attempt=[&](ComPtr<IUIAutomationElement> button,bool cached,bool overflow) {
             if(stopped()) return false;
+            // A hidden XAML button can accept ShowContextMenu without showing
+            // anything. Resolve it again once its actual flyout is visible.
+            if(job.context && overflow && !IsWindowVisible(overflowWindow(explorerPid()))) {
+                job.deferredHidden=true;
+                return false;
+            }
+            if(job.context) {
+                RECT buttonRect{};
+                if(SUCCEEDED(button->get_CurrentBoundingRectangle(&buttonRect)) && !IsRectEmpty(&buttonRect)) {
+                    watch.anchor=buttonRect;
+                    watch.anchored=true;
+                }
+            }
             if(watch.observed(0)) {job.method="late-menu";return true;}
             if(cached) job.cachedAttempt=true;
             else job.freshAttempt=true;
             if(!invokeButton(job,button)) return false;
-            if(!job.context || !t.pid) return true;
+            if(!job.context) return true;
+            if(!t.pid) {
+                // With no process to observe, let Explorer dispatch the request
+                // before releasing a flyout opened by this job.
+                if(job.openedFlyout.load()) Sleep(120);
+                return true;
+            }
             job.stage="wait-shell";
             const bool visible=watch.observed(1050);
             job.method=visible?"shell-menu":"shell-unconfirmed";
             return visible;
         };
-        job.stage="cache";
-        auto cached=resolve(job.target,job.allowAlias);
-        if(cached && attempt(cached,true)) return true;
+        // Steam's button may have been recreated since the last scan.
+        // Prefer live UIA for its menu, leaving the left-click route alone.
+        const bool freshFirst=job.context && identity(t)==Product::Steam;
+        auto useCache=[&] {
+            auto link=job.target.endpoint;
+            if(!link || stopped()) return false;
+            job.stage="cache";
+            if(job.context && link->overflow && !IsWindowVisible(overflowWindow(explorerPid()))) {
+                job.deferredHidden=true;return false;
+            }
+            auto cached=resolve(job.target,job.allowAlias);
+            return cached && attempt(cached,true,link->overflow);
+        };
+        if(!freshFirst && useCache()) return true;
         // Never repeat a UIA request already accepted by Explorer.
         if(job.context && job.menuResult==S_OK) return false;
         if(!job.context && !job.twice && frames::restore(job)) return true;
@@ -572,10 +608,11 @@ bool activate(Job& job) {
         job.accessible=list.size();
         if(stopped()) return false;
         int index=matchButton(job,list,watch);
-        if(index>=0 && attempt(list[index].element,false)) return true;
+        if(index>=0 && attempt(list[index].element,false,list[index].overflow)) return true;
+        if(freshFirst && index<0 && useCache()) return true;
         // A GUID-only Electron host may have recreated its icon with a new
         // numeric ID. Fall back to the real shell button, never probe IDs.
-        if(job.context && !stopped() && job.menuResult!=S_OK && (!job.nativeSent || t.guidHost)) {
+        if(job.context && !stopped() && job.menuResult!=S_OK && (!job.nativeSent || t.guidHost || job.deferredHidden)) {
             if(watch.observed(0)) {job.method="late-menu";return true;}
             job.stage="overflow";
             FlyoutSession flyout{job};
@@ -583,6 +620,7 @@ bool activate(Job& job) {
                 for(int pass=0;pass<5 && !stopped();++pass) {
                     Sleep(pass?55:25);
                     if(stopped()) break;
+                    if(!IsWindowVisible(overflowWindow(explorerPid()))) continue;
                     auto expanded=buttons(job,true);
                     job.expandedButtons=expanded.size();
                     // A hidden icon can have an empty or stale rectangle until
@@ -594,17 +632,14 @@ bool activate(Job& job) {
                     }
                     int slot=matchButton(job,expanded,watch);
                     if(slot<0) continue;
-                    // Close the temporary flyout as soon as the shell accepts
-                    // the action. The external menu owns its own lifetime.
-                    if(stopped()) return false;
-                    if(watch.observed(0)) {job.method="late-menu";return true;}
-                    job.freshAttempt=true;
-                    if(!invokeButton(job,expanded[slot].element)) break;
-                    job.dismissFlyout();
-                    job.stage="wait-overflow";
-                    if(!t.pid || watch.observed(1050)) {job.method="overflow-menu";return true;}
-                    job.method="overflow-unconfirmed";
-                    return false;
+                    // Keep the temporary flyout alive until the provider has
+                    // produced its popup. The session only hides our own flyout.
+                    if(attempt(expanded[slot].element,false,true)) {
+                        if(job.menuResult==S_OK) job.method="overflow-menu";
+                        return true;
+                    }
+                    if(job.menuResult==S_OK) {job.method="overflow-unconfirmed";return false;}
+                    if(job.freshAttempt) break;
                 }
             }
         }
@@ -626,11 +661,13 @@ void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
                     lookup::Processes running;
                     std::vector<lookup::ArtRecord> art;
                     lookup::append(job,running,art);
+                    // Resolve duplicates before counting matching UIA buttons.
+                    cleanNotifications(job,explorerPid());
                     if(!job.cancelled) supplement(job,running);
                     cleanNotifications(job,explorerPid());
                     for(auto& item:job.items) {
                         if(job.cancelled) break;
-                        if(!item.icon) lookup::decorate(item,art,running);
+                        lookup::decorate(item,art,running);
                     }
                 }
                 else if(!job.cancelled) cleanNotifications(job,explorerPid());

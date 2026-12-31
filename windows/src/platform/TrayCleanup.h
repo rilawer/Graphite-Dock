@@ -16,6 +16,14 @@ inline bool sameNotification(const Item& a,const Item& b,DWORD shell) {
     return shellItem(a,shell) && shellItem(b,shell) &&
            artwork(a.name)==Artwork::Eject && artwork(b.name)==Artwork::Eject;
 }
+// Only carry artwork across scans for the same live registration.
+// A label or application name alone is not a stable notification identity.
+inline bool sameRegistration(const Item& a,const Item& b) {
+    if(!a.pid || a.pid!=b.pid || a.self || b.self) return false;
+    if(!a.image.empty() && !b.image.empty() && _wcsicmp(a.image.c_str(),b.image.c_str())) return false;
+    if(a.guid!=GUID{} && b.guid!=GUID{}) return a.guid==b.guid;
+    return a.owner && a.owner==b.owner && a.id==b.id && !a.guidHost && !b.guidHost;
+}
 inline void cleanNotifications(Job& job,DWORD shell) {
     std::vector<Item> kept;
     kept.reserve(job.items.size());
@@ -31,11 +39,15 @@ inline void cleanNotifications(Job& job,DWORD shell) {
         ++job.merged;
         // Keep a registered callback together with its original identity.
         // Prefer a usable shell button over a registry-only USB record.
-        if((!same->owner && item.owner) ||
-           (!same->owner && !same->endpoint && item.endpoint && !item.owner))
-            std::swap(*same,item);
+        auto rank=[](const Item& value) {
+            if(value.owner && !value.supplemental) return 4;
+            if(value.owner && !value.guidHost) return 3;
+            if(value.owner) return 2;
+            return value.endpoint?1:0;
+        };
+        if(rank(item)>rank(*same)) std::swap(*same,item);
         same->promoted|=item.promoted;
-        if(!same->icon) same->icon=std::move(item.icon);
+        same->preferIcon(item);
         if(!same->endpoint) same->endpoint=std::move(item.endpoint);
     }
     job.items=std::move(kept);
