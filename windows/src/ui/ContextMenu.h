@@ -31,9 +31,13 @@ struct FramePump {
     int next(MSG& msg) const {
         if(!timer || !draw) return GetMessageW(&msg,nullptr,0,0);
         for(;;) {
-            const DWORD ready=MsgWaitForMultipleObjectsEx(1,&timer,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+            // Input and a frame can both be ready. Service a pending
+            // auto-reset signal before dispatch, just once per iteration.
+            DWORD ready=WaitForSingleObject(timer,0);
+            if(ready==WAIT_TIMEOUT)
+                ready=MsgWaitForMultipleObjectsEx(1,&timer,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
             if(ready==WAIT_FAILED) return -1;
-            if(ready==WAIT_OBJECT_0) draw();
+            if(ready==WAIT_OBJECT_0 || WaitForSingleObject(timer,0)==WAIT_OBJECT_0) draw();
             if(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) return msg.message!=WM_QUIT;
         }
     }

@@ -766,13 +766,13 @@ bool D2DRenderer::Draw(HDC destinationDc,
         const float dy=centerOffset+(topDock?animationDisplacement:-animationDisplacement)*normalWeight;
         // Scale the tile, shadow and cached bitmap together. Rounding the
         // physical icon edge on every frame would give a one-pixel staircase.
-        const float edge=std::max(1.f,iconSize-frame.iconLoss+(scaledIconSize-iconSize)*normalWeight);
-        const float scale=edge/scaledIconSize;
+        const float iconEdge=std::max(1.f,iconSize-frame.iconLoss+(scaledIconSize-iconSize)*normalWeight);
+        const float scale=iconEdge/scaledIconSize;
         if(item.hitRect) {
             if(frame.compact>.5f) *item.hitRect=RECT{centerX-iconSize/2,std::lround(top),
                 centerX+(iconSize+1)/2,std::lround(bottom)};
             else {
-                const int pad=static_cast<int>(std::lround((scaledIconSize-edge)*.5f));
+                const int pad=static_cast<int>(std::lround((scaledIconSize-iconEdge)*.5f));
                 const int y=iconY+static_cast<int>(std::lround(dy));
                 *item.hitRect=RECT{iconX+pad-3,y+pad-3,iconX+scaledIconSize-pad+3,y+scaledIconSize-pad+3};
             }

@@ -7,15 +7,20 @@ bool ExerciseHiddenPopup();
 
 static void checkPopupFrames() {
     // Emulate an animation wakeup while the nested menu pump owns input.
-    HANDLE timer=CreateEventW(nullptr,FALSE,TRUE,nullptr);
+    HANDLE timer=CreateEventW(nullptr,FALSE,FALSE,nullptr);
     assert(timer);
     static int frames{};
     popup::FramePump pump{timer,[] { ++frames; }};
     MSG msg{};
     PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE);
-    assert(PostThreadMessageW(GetCurrentThreadId(),WM_APP+100,0,0));
-    do {assert(pump.next(msg)>0);} while(msg.message!=WM_APP+100);
-    assert(frames==1);
+    for(int i=1;i<=16;++i) {
+        assert(PostThreadMessageW(GetCurrentThreadId(),WM_APP+100,0,0));
+        assert(SetEvent(timer));
+        do {assert(pump.next(msg)>0);} while(msg.message!=WM_APP+100);
+        std::cerr<<"menu frame "<<frames<<" of "<<i<<std::endl;
+        assert(frames==i);
+        assert(WaitForSingleObject(timer,0)==WAIT_TIMEOUT);
+    }
     CloseHandle(timer);
 }
 int main() {
