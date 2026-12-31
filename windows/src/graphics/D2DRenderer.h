@@ -1,7 +1,7 @@
 #pragma once
 
 #include <windows.h>
-#include "Motion.h"
+#include "MenuMotion.h"
 #include "Style.h"
 #include <d2d1.h>
 #include <dxgiformat.h>
@@ -57,7 +57,7 @@ public:
 
     void SetStyle(const style::Style& s) { m_style=s; }
     void SetLayout(motion::Layout value, bool glass) noexcept { m_layout = value; m_glass = glass; }
-    void SetMenuFit(int height,int inset) noexcept {m_fitHeight=height;m_fitInset=inset;}
+    void SetMenuFrame(motion::MenuFrame value) noexcept {m_menu=value;}
     RECT PanelBounds() const noexcept { return m_bounds; }
     HRESULT Initialize();
     void Shutdown() noexcept;
@@ -81,7 +81,7 @@ private:
     void PaintMarker(float x,float y,float scale,float alpha,ThemeColor color,bool vertical,UINT count);
     bool m_glass{};
     RECT m_bounds{};
-    int m_fitHeight{},m_fitInset{};
+    motion::MenuFrame m_menu{};
     void PaintPanelShadow(const D2D1_RECT_F& rect, float radius, float dpi, float opacity);
     void PaintIconShadow(int x, int y, int size, float extent, float opacity, float lift);
 

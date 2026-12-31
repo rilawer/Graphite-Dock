@@ -485,12 +485,16 @@ static fs::path ConfigFile(const wchar_t* name) {
 static bool g_taskbarHidden=false;
 static shellpanels::Controller g_shellPanels;
 static placement::Fit g_menuFit{};
+static motion::MenuMotion g_menuMotion;
+static void ResetMenuFit() {
+    g_menuFit={};
+    g_menuMotion={};
+}
 static RECT DockFitArea() {
     return g_taskbarHidden ? g_dockMonitorInfo.rcMonitor : g_dockMonitorInfo.rcWork;
 }
 static RECT PresentedDockRect() {
-    auto r=placement::fitted(shellpanels::box(DockFitArea()),
-                             shellpanels::box(g_dockVisualRect),g_menuFit);
+    auto r=g_menuMotion.current.presented(shellpanels::box(g_dockVisualRect));
     return {r.left,r.top,r.right,r.bottom};
 }
 static shellpanels::Layout ShellPanelLayout() {
@@ -556,7 +560,7 @@ static void RefreshTaskbarLayout() {
     if(now!=g_taskbarHidden) {
         g_taskbarHidden=now;
         g_shellPanels.reset(g_hwnd);
-        g_menuFit={};
+        ResetMenuFit();
         LayoutWindow();
         DrawDock();
     }
@@ -2148,7 +2152,7 @@ static PopupAnchor DockPopupAnchor(HWND hwnd,const DockItem* item,POINT fallback
     case DockEdge::Top: area.bottom=std::max(area.bottom,g_dockVisualRect.bottom);return {area,popup::Side::Below};
     case DockEdge::Left: area.right=std::max(area.right,g_dockVisualRect.right);return {area,popup::Side::Right};
     case DockEdge::Right: area.left=std::min(area.left,g_dockVisualRect.left);return {area,popup::Side::Left};
-    default: area.top=std::min(area.top,g_dockVisualRect.top);return {area,popup::Side::Above};
+    default: area.top=std::min(area.top,std::min(PresentedDockRect().top,g_dockVisualRect.top));return {area,popup::Side::Above};
     }
 }
 
@@ -2189,7 +2193,8 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
     // a thumbnail popup over them; close any preview that was already visible.
     if (g_dockContextMenuOpen || (g_settingsHwnd && IsWindowVisible(g_settingsHwnd) && !IsIconic(g_settingsHwnd)) ||
         g_trayDockManuallyHidden || g_dragging || g_dragItemId || g_pressedIndex>=0 ||
-        g_dockVisibilityTargetProgress>.5f || g_shellPanels.blocksHover() || IsStartMenuExperienceVisible()) {
+        g_dockVisibilityTargetProgress>.5f || g_shellPanels.blocksHover() || g_menuMotion.running ||
+        IsStartMenuExperienceVisible()) {
         HideWindowPreview();
         g_hoveredPreviewItemId=0;
         g_hoverStartedAt=0;
@@ -2315,7 +2320,7 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
 }
 
 static void EnsureWindowPreviewTimer(HWND hwnd) {
-    if(g_shellPanels.blocksHover()) return;
+    if(g_shellPanels.blocksHover() || g_menuMotion.running) return;
     if (g_dockContextMenuOpen || (g_settingsHwnd && IsWindowVisible(g_settingsHwnd) && !IsIconic(g_settingsHwnd))) return;
     if (!g_windowPreviewTimerActive) {
         if (SetTimer(hwnd, kWindowPreviewTimerId, 60, nullptr) != 0) {
@@ -2429,6 +2434,12 @@ static bool RouteMenuShortcut(HWND hwnd,UINT command) {
 static void ShowDockContextMenu(HWND hwnd, POINT clientPoint) {
     if (g_dockContextMenuOpen) return;
     g_dockContextMenuOpen = true;
+    // Release magnification while the popup is open, including a stationary
+    // pointer that won't generate another WM_MOUSEMOVE.
+    if(g_mouseInside) {
+        g_mouseInside=false;g_mouseX=0;
+        StartAnimation(hwnd);
+    }
     HideWindowPreview();
     g_hoveredPreviewItemId = 0;
     g_hoverStartedAt = 0;
@@ -2720,6 +2731,7 @@ static bool g_windowScanWorkerStopping{};
 static bool g_windowScanRequested{};
 static bool g_eventsEnabled{};
 static constexpr UINT_PTR kScanTimer = 6;
+static constexpr UINT kPanelClosed=WM_APP+0x4d;
 static performance::ScanGate g_scanGate;
 
 static void CALLBACK OnWindowEvent(HWINEVENTHOOK, DWORD event, HWND window,
@@ -2731,8 +2743,9 @@ static void CALLBACK OnWindowEvent(HWINEVENTHOOK, DWORD event, HWND window,
     }
     // Handle every menu event before the slower, coalesced window scan.
     if(!g_trayDockManuallyHidden) {
-        if(event==EVENT_OBJECT_DESTROY || event==EVENT_OBJECT_HIDE || event==EVENT_OBJECT_CLOAKED)
-            g_shellPanels.forget(window);
+        if(event==EVENT_OBJECT_DESTROY || event==EVENT_OBJECT_HIDE || event==EVENT_OBJECT_CLOAKED) {
+            if(g_shellPanels.forget(window)) PostMessageW(g_hwnd,kPanelClosed,0,0);
+        }
         else if(event==EVENT_OBJECT_SHOW || event==EVENT_SYSTEM_MENUPOPUPSTART ||
                 event==EVENT_OBJECT_UNCLOAKED || event==EVENT_SYSTEM_FOREGROUND) {
             if(!g_taskbarHidden || !tray::popupShown(window))
@@ -3784,7 +3797,7 @@ static bool UpdateAnimation() {
     g_lastAnimationCounter = now;
     deltaSeconds = std::clamp(deltaSeconds, 0.001f, 0.05f);
 
-    bool animating = false;
+    bool animating = g_menuMotion.advance(deltaSeconds);
     bool removedAny = false;
     bool removedPinnedAny = false;
     const float iconSize = static_cast<float>(CurrentIconSizePx());
@@ -4295,6 +4308,7 @@ static bool UpdateDragTargetFromCursor(HWND hwnd) {
     return UpdateDragTargetFromPoint(screenPoint);
 }
 
+static RECT DockFrameRect();
 static void DrawDock() {
     if (g_trayDockManuallyHidden) return;
     const auto frameStart = diagnostics::Clock::now();
@@ -4359,7 +4373,7 @@ static void DrawDock() {
     }
     g_renderer.SetStyle(g_style);
     g_renderer.SetLayout(layout, g_behavior.glassEnabled);
-    g_renderer.SetMenuFit(g_menuFit.height,g_menuFit.inset);
+    g_renderer.SetMenuFrame(g_menuMotion.current);
     const RECT viewport{ 0, 0, width, height };
     const bool rendered = g_renderer.Draw(
         g_backBuffer.memoryDc,
@@ -4382,8 +4396,9 @@ static void DrawDock() {
         std::memset(g_backBuffer.pixels, 0, pixelBytes);
     }
     POINT source{ 0, 0 };
-    RECT windowRect{};
-    GetWindowRect(g_hwnd, &windowRect);
+    // Publish the animated window origin with its new pixels in a single
+    // UpdateLayeredWindow. A separate move would flash the previous frame.
+    const RECT windowRect=DockFrameRect();
     RECT glassRect = g_renderer.PanelBounds();
     OffsetRect(&glassRect, windowRect.left, windowRect.top);
     g_glass.sync(g_hwnd, glassRect, rendered && g_behavior.glassEnabled &&
@@ -4407,17 +4422,18 @@ static RECT InterpolateDockRect(const RECT& visible, const RECT& hidden, float p
                  blend(visible.right, hidden.right), blend(visible.bottom, hidden.bottom) };
 }
 
+static RECT DockFrameRect() {
+    RECT target=InterpolateDockRect(g_dockVisibleWindowRect,g_dockHiddenWindowRect,
+                                    g_dockVisibilityProgress);
+    const auto& frame=g_menuMotion.current;
+    OffsetRect(&target,std::lround(frame.shift),std::lround(frame.drop));
+    return target;
+}
 static void MoveDockWindowToProgress() {
     if (!g_hwnd) return;
-    RECT target = InterpolateDockRect(g_dockVisibleWindowRect,
-                                            g_dockHiddenWindowRect,
-                                            g_dockVisibilityProgress);
-    if(g_menuFit.height || g_menuFit.shift) {
-        const int drop=g_menuFit.height ? DockFitArea().bottom-g_dockVisibleWindowRect.bottom : 0;
-        OffsetRect(&target,g_menuFit.shift,drop);
-    }
+    const RECT target=DockFrameRect();
     // A work-area broadcast must not promote the dock over its own picker.
-    const UINT preserveOrder=(g_previewHwnd || g_shellPanels.tracking()) ? SWP_NOZORDER : 0;
+    const UINT preserveOrder=(g_previewHwnd || g_dockContextMenuOpen || g_shellPanels.tracking()) ? SWP_NOZORDER : 0;
     SetWindowPos(g_hwnd, HWND_TOPMOST, target.left, target.top,
                  target.right - target.left, target.bottom - target.top,
                  SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | preserveOrder);
@@ -4425,7 +4441,7 @@ static void MoveDockWindowToProgress() {
 
 static void LayoutWindow() {
     if (!g_hwnd) return;
-    if(g_behavior.edge!=DockEdge::Bottom) g_menuFit={};
+    if(g_behavior.edge!=DockEdge::Bottom) ResetMenuFit();
 
     const int count = static_cast<int>(g_items.size());
     const int iconSize = CurrentIconSizePx();
@@ -4644,7 +4660,7 @@ static bool IsPointerOverVisibleDockSurface(const POINT& point) {
 }
 
 static void UpdateDockHoverStateFromPhysicalCursor(HWND hwnd) {
-    const bool blocked = g_shellPanels.blocksHover() || g_dragging || g_dragItemId != 0 || g_dockVisibilityAnimating ||
+    const bool blocked = g_shellPanels.blocksHover() || g_menuMotion.running || g_dragging || g_dragItemId != 0 || g_dockVisibilityAnimating ||
         g_dockVisibilityProgress > 0.001f || g_dockVisibilityTargetProgress > 0.001f ||
         g_dockContextMenuOpen || (g_settingsHwnd && IsWindowVisible(g_settingsHwnd) && !IsIconic(g_settingsHwnd));
     if (blocked || !hwnd || !IsWindow(hwnd)) {
@@ -4796,7 +4812,8 @@ static void UpdateDockVisibilityAnimation(HWND hwnd) {
         g_dockVisibilityAnimating = false;
         MoveDockWindowToProgress();
 
-        if (g_dockVisibilityProgress <= 0.001f && hwnd && IsWindow(hwnd)) {
+        if (g_dockVisibilityProgress <= 0.001f && hwnd && IsWindow(hwnd) &&
+            !g_shellPanels.blocksHover() && !g_menuMotion.running && !g_dockContextMenuOpen) {
             // A stationary pointer may remain over the dock while its HWND
             // slides back into place, without generating a fresh WM_MOUSEMOVE.
             // Rebuild hover state only after the reveal has fully completed.
@@ -4818,12 +4835,12 @@ static void UpdateDockVisibilityAnimation(HWND hwnd) {
 
 static void UpdateMenuFit() {
     if(g_dragging || g_pressedIndex>=0 || g_trayDockManuallyHidden) return;
-    if(g_shellPanels.blocksHover()) {
+    if(g_shellPanels.blocksHover() || g_menuMotion.running) {
         if(g_windowPreviewTimerActive || g_previewHwnd) UpdateWindowPreviewTracking(g_hwnd);
         if(g_mouseInside || g_mouseX) UpdateDockHoverStateFromPhysicalCursor(g_hwnd);
     }
     placement::Fit next{};
-    if(g_behavior.edge==DockEdge::Bottom && !g_dockContextMenuOpen && g_shellPanels.tracking()) {
+    if(g_behavior.edge==DockEdge::Bottom && g_shellPanels.tracking()) {
         RECT normal=g_dockVisualRect;
         // The layout HWND includes transparent end padding. Test the actual
         // width of the dock rather than treating those margins as icons.
@@ -4832,12 +4849,22 @@ static void UpdateMenuFit() {
         next=g_shellPanels.fit(DockFitArea(),normal,tray::visibleBar(),
                                GetDpiForWindow(g_hwnd),GetTickCount64());
     }
-    if(next==g_menuFit) return;
+    if(next==placement::Fit{} && next==g_menuFit) return;
+    const auto goal=motion::MenuFrame::from(next,g_dockVisualRect.bottom-g_dockVisualRect.top,
+        g_dockVisibleWindowRect.bottom-g_dockVisualRect.bottom,
+        DockFitArea().bottom-g_dockVisibleWindowRect.bottom,CurrentIconSizePx());
+    if(!g_menuMotion.retarget(goal)) return;
     g_menuFit=next;
     g_mouseInside=false;g_mouseX=0;
     HideDockLabel(true);
-    MoveDockWindowToProgress();
-    DrawDock();
+    const bool animate=graphite::animations();
+    if(animate) StartAnimation(g_hwnd);
+    if(!animate || !g_animationTimerRunning) {
+        g_menuMotion.current=goal;
+        g_menuMotion.velocity={};
+        g_menuMotion.running=false;
+        DrawDock();
+    }
 }
 static void UpdateDockBehavior(HWND hwnd) {
     const ULONGLONG now = GetTickCount64();
@@ -4845,9 +4872,10 @@ static void UpdateDockBehavior(HWND hwnd) {
 
     const bool panelOpen=g_shellPanels.active(hwnd,ShellPanelLayout());
     UpdateMenuFit();
-    const bool full=(g_taskbarHidden || panelOpen) && tray::isFullscreen();
+    const bool holdDock=panelOpen || g_shellPanels.blocksHover() || g_menuMotion.running;
+    const bool full=(g_taskbarHidden || holdDock) && tray::isFullscreen();
     if(g_taskbarHidden) tray::tick(full,g_dockContextMenuOpen || panelOpen);
-    if(panelOpen && !full) {
+    if(holdDock && !full) {
         g_overlapHideCandidateAt=0;
         g_lastDockPointerAt=now;
         SetDockVisibilityTarget(false,hwnd);
@@ -5969,7 +5997,7 @@ static void SetDockVisibleFromTray(HWND hwnd, bool visible) {
         taskbar::reveal(true);
         RefreshTaskbarLayout();
         g_shellPanels.reset(hwnd);
-        g_menuFit={};
+        ResetMenuFit();
         g_trayDockManuallyHidden = true;
         g_glass.hide();
         HideWindowPreview();
@@ -6061,6 +6089,30 @@ struct ScopedSingleInstanceMutex {
     }
 };
 
+static void RunDockFrame() {
+    if(!g_animationTimerRunning || !g_hwnd) return;
+    UpdateDragTargetFromCursor(g_hwnd);
+    if(g_dockVisibilityAnimating) UpdateDockVisibilityAnimation(g_hwnd);
+    const bool resizing=g_menuMotion.running;
+    const bool icons=UpdateAnimation();
+    const bool preview=AdvanceWindowPreviewAnimation();
+    DrawDock();
+    if(resizing && !g_menuMotion.running && !g_shellPanels.blocksHover() && !g_trayDockManuallyHidden) {
+        UpdateDockHoverStateFromPhysicalCursor(g_hwnd);
+        if(g_mouseInside) {
+            EnsureWindowPreviewTimer(g_hwnd);
+            return;
+        }
+    }
+    if(icons || preview || g_dockVisibilityAnimating || g_menuMotion.running) return;
+    if(g_animationTimerUsesWaitable) CancelWaitableTimer(g_animationWaitableTimer);
+    else KillTimer(g_hwnd,1);
+    g_animationTimerRunning=false;
+    g_animationTimerUsesWaitable=false;
+    EndAnimationTimerResolution();
+    g_lastAnimationCounter.QuadPart=0;
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     if (g_taskbarCreatedMessage != 0 && message == g_taskbarCreatedMessage) {
         // Explorer recreates the notification area after a shell restart.
@@ -6084,6 +6136,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         return 0;
     case tray::requestSettings:
         ShowSettingsCenter(hwnd);
+        return 0;
+    case kPanelClosed:
+        UpdateMenuFit();
         return 0;
     case tray::requestFlyout:
         if(g_taskbarHidden) g_shellPanels.request(hwnd,shellpanels::Kind::Controls);
@@ -6202,18 +6257,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
             return 0;
         }
         if (wParam == 1 && !g_animationTimerUsesWaitable) {
-            UpdateDragTargetFromCursor(hwnd);
-            if (g_dockVisibilityAnimating) UpdateDockVisibilityAnimation(hwnd);
-            bool stillAnimating = UpdateAnimation();
-            const bool previewAnimating = AdvanceWindowPreviewAnimation();
-            stillAnimating = stillAnimating || previewAnimating || g_dockVisibilityAnimating;
-            DrawDock();
-            if (!stillAnimating) {
-                KillTimer(hwnd, 1);
-                g_animationTimerRunning = false;
-                EndAnimationTimerResolution();
-                g_lastAnimationCounter.QuadPart = 0;
-            }
+            RunDockFrame();
         } else if (wParam == shellpanels::Controller::timer) {
             if(!g_trayDockManuallyHidden) {
                 g_shellPanels.tick(hwnd,ShellPanelLayout());
@@ -6499,6 +6543,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
             // Launch the real Windows Quick Link menu (Win+X); it uses the
             // system language and the entries available on this Windows build.
             SendWindowsShortcut('X');
+            UpdateDockHoverStateFromPhysicalCursor(hwnd);
             return 0;
         }
         ShowDockContextMenu(hwnd, clientPoint);
@@ -6534,7 +6579,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
     case WM_SETTINGCHANGE:
         // Explorer and our taskbar guard can broadcast SPI_SETWORKAREA
         // repeatedly. Relayout the dock without destroying a live picker.
-        if(message==WM_DISPLAYCHANGE) {HideWindowPreview();g_menuFit={};}
+        if(message==WM_DISPLAYCHANGE) {HideWindowPreview();ResetMenuFit();}
         LayoutWindow();
         if(message==WM_DISPLAYCHANGE) g_shellPanels.relayout(hwnd,ShellPanelLayout());
         if(g_taskbarHidden && (message==WM_DISPLAYCHANGE || wParam==SPI_SETWORKAREA))
@@ -6547,7 +6592,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         g_dpiScale = static_cast<float>(HIWORD(wParam)) / 96.0f;
         if (g_dpiScale < 0.75f) g_dpiScale = 0.75f;
         if (g_dpiScale > 3.0f) g_dpiScale = 3.0f;
-        g_menuFit={};
+        ResetMenuFit();
         LayoutWindow();
         g_shellPanels.relayout(hwnd,ShellPanelLayout());
         DrawDock();
@@ -6822,6 +6867,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
         g_trayFrameTimer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                                 TIMER_MODIFY_STATE|SYNCHRONIZE);
         tray::bindFrameTimer(g_trayFrameTimer,g_refreshHz);
+        popup::frames={g_animationWaitableTimer,RunDockFrame};
         HANDLE timers[]{g_animationWaitableTimer,g_trayFrameTimer};
         while (!quitRequested) {
             const DWORD waitResult = MsgWaitForMultipleObjectsEx(
@@ -6852,21 +6898,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
             const bool frameReady = (waitResult == WAIT_OBJECT_0) ||
                 (g_animationTimerRunning && g_animationTimerUsesWaitable &&
                  WaitForSingleObject(g_animationWaitableTimer, 0) == WAIT_OBJECT_0);
-            if (frameReady && g_animationTimerRunning && g_animationTimerUsesWaitable) {
-                UpdateDragTargetFromCursor(g_hwnd);
-                if (g_dockVisibilityAnimating) UpdateDockVisibilityAnimation(g_hwnd);
-                bool stillAnimating = UpdateAnimation();
-                const bool previewAnimating = AdvanceWindowPreviewAnimation();
-                stillAnimating = stillAnimating || previewAnimating || g_dockVisibilityAnimating;
-                DrawDock();
-                if (!stillAnimating) {
-                    CancelWaitableTimer(g_animationWaitableTimer);
-                    g_animationTimerRunning = false;
-                    g_animationTimerUsesWaitable = false;
-                    EndAnimationTimerResolution();
-                    g_lastAnimationCounter.QuadPart = 0;
-                }
-            }
+            if(frameReady && g_animationTimerUsesWaitable) RunDockFrame();
         }
     } else {
         while ((messageResult = GetMessageW(&message, nullptr, 0, 0)) > 0) {
@@ -6877,6 +6909,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR args, int) {
         if (messageResult == 0) messageResult = static_cast<int>(message.wParam);
     }
 
+    popup::frames={};
     tray::close();
     tray::bindFrameTimer(nullptr,g_refreshHz);
     if(g_trayFrameTimer) {CloseHandle(g_trayFrameTimer);g_trayFrameTimer=nullptr;}

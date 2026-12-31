@@ -21,3 +21,22 @@ UINT TrackDarkDockMenu(HWND owner,PopupAnchor anchor,const std::vector<DarkDockM
                        const std::wstring& title,HICON icon=nullptr);
 void ShowDockLabel(HWND owner,PopupAnchor anchor,std::uint64_t id,const std::wstring& text);
 void HideDockLabel(bool immediate=false);
+
+// The popup and dock live on the same thread. A nested GetMessage loop
+// alone cannot service a waitable timer. The caller retains handle ownership.
+namespace popup {
+struct FramePump {
+    HANDLE timer{};
+    void (*draw)(){};
+    int next(MSG& msg) const {
+        if(!timer || !draw) return GetMessageW(&msg,nullptr,0,0);
+        for(;;) {
+            const DWORD ready=MsgWaitForMultipleObjectsEx(1,&timer,INFINITE,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+            if(ready==WAIT_FAILED) return -1;
+            if(ready==WAIT_OBJECT_0) draw();
+            if(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) return msg.message!=WM_QUIT;
+        }
+    }
+};
+inline thread_local FramePump frames{};
+}

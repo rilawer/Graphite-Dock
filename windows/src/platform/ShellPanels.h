@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <array>
+#include <tuple>
 #include <cwchar>
 #include <string_view>
 
@@ -133,9 +134,11 @@ struct Controller {
         panels={};scanUntil=nextScan=0;foreground=nullptr;
         missed=false;expected=Kind::None;
     }
-    void forget(HWND w) {
-        for(auto& p:panels) if(p.window==w) p={};
+    bool forget(HWND w) {
+        bool changed=false;
+        for(auto& p:panels) if(p.window==w) {changed|=p.recognized;p={};}
         if(foreground==w) foreground=nullptr;
+        return changed;
     }
     void settle(Entry& p,ULONGLONG now,const Layout& layout) {
         // Reserve the final correction for the end of shell animation.
@@ -217,18 +220,33 @@ struct Controller {
     }
     // SetWindowPos with ASYNCWINDOWPOS only queues a request. Re-read the
     // real bounds after the animation, including panels that snapped back.
-    placement::Fit fit(RECT screen,RECT normal,RECT bar,int dpi,ULONGLONG now) const {
+    placement::Fit fit(RECT screen,RECT normal,RECT bar,int dpi,ULONGLONG now) {
         RECT occupied{};
-        for(const auto& p:panels) {
-            if(!p.window || !p.recognized || now-p.since<220 || !visible(p.window,p.pid)) continue;
+        std::array<bool,std::tuple_size_v<decltype(panels)>> overlaps{};
+        bool opening=false;
+        for(size_t i=0;i<panels.size();++i) {
+            const auto& p=panels[i];
+            // Leave two discovery ticks for an asynchronous move. Once a
+            // usable fit is selected, do not move the same menu underneath
+            // the pointer while the dock is already animating out of its way.
+            if(!p.window || !p.recognized || now-p.since<64 || !visible(p.window,p.pid)) continue;
             RECT r{},common{};
             if(!GetWindowRect(p.window,&r) || !IntersectRect(&common,&screen,&r) ||
                !placement::touches(box(normal),box(common),MulDiv(3,dpi,96))) continue;
             RECT joined{};
             UnionRect(&joined,&occupied,&common);
             occupied=joined;
+            overlaps[i]=true;
+            opening|=p.phase<2;
         }
-        return placement::belowPanels(box(screen),box(normal),box(occupied),box(bar),dpi);
+        const auto result=placement::belowPanels(box(screen),box(normal),box(occupied),box(bar),dpi);
+        // While sliding up from the screen edge a popup may briefly
+        // leave no space below it. Don't start a large sideways detour.
+        if(opening && result.shift) return {};
+        if(result!=placement::Fit{}) {
+            for(size_t i=0;i<panels.size();++i) if(overlaps[i]) panels[i].phase=3;
+        }
+        return result;
     }
     void relayout(HWND dock,const Layout& layout) {
         const auto now=GetTickCount64();

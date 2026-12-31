@@ -689,18 +689,19 @@ bool D2DRenderer::Draw(HDC destinationDc,
     const int baseTop = std::clamp(baseTopInset + topPadding, 0,
                                    std::max(0, baseViewportHeight - 2));
     const bool topDock = edge == DockEdge::Top;
-    int top = std::clamp(topDock ? baseTop : animationHeadroom + baseTop,
-                               0, std::max(0, height - 2));
-    int bottom = topDock
-        ? std::clamp(baseTop + baseViewportHeight - baseBottomInset - bottomPadding, top + 1, height)
-        : std::clamp(height - baseBottomInset - bottomPadding, top + 1, height);
-    const bool fit=!topDock && m_fitHeight>0 && m_fitHeight+m_fitInset<=height;
-    if(fit) {
-        bottom=height-m_fitInset;
-        top=bottom-m_fitHeight;
-    }
+    const int normalTop=std::clamp(topDock ? baseTop : animationHeadroom+baseTop,
+                                   0,std::max(0,height-2));
+    const int normalBottom=topDock
+        ? std::clamp(baseTop+baseViewportHeight-baseBottomInset-bottomPadding,normalTop+1,height)
+        : std::clamp(height-baseBottomInset-bottomPadding,normalTop+1,height);
+    const auto frame=topDock ? motion::MenuFrame{} : m_menu;
+    // Keep fractional edges until rasterization. Compensate for the integral
+    // window origin so rounding the client and screen offsets cannot fight.
+    const float subpixel=frame.drop-std::round(frame.drop);
+    const float top=normalTop+frame.top+subpixel;
+    const float bottom=normalBottom+frame.bottom+subpixel;
     const float dockWidth = static_cast<float>(std::min(panelWidth, width - panelLeft));
-    const float dockHeight = static_cast<float>(std::max(1, bottom - top));
+    const float dockHeight = std::max(1.f,bottom-top);
     const float topRadius = static_cast<float>(theme.topRoundness) * dpiScale;
     const float bottomRadius = static_cast<float>(theme.bottomRoundness) * dpiScale;
 
@@ -732,10 +733,9 @@ bool D2DRenderer::Draw(HDC destinationDc,
         }
     }
 
-    const int iconCenterY = top + static_cast<int>(dockHeight * 0.5f);
-    // Keep slot centres and available hit areas stable. Constrain glyphs,
-    // bounce and hover to the row beneath the shell panel.
-    const int fitSize=std::max(1,m_fitHeight*3/4);
+    const int iconCenterY=normalTop+(normalBottom-normalTop)/2;
+    const float centerOffset=(frame.top+frame.bottom)*.5f+subpixel;
+    const float normalWeight=std::clamp(1.f-frame.compact,0.f,1.f);
     if (sectionDividerGap > 0 && m_layout.dividerAlpha > 0.f) {
         const float dividerX = static_cast<float>(panelLeft + lineWidth * 2 + horizontalPadding +
             safePinnedCount * (iconSize + itemGap) - itemGap / 2 + sectionDividerGap / 2) + m_layout.dividerOffset;
@@ -754,33 +754,38 @@ bool D2DRenderer::Draw(HDC destinationDc,
         const DockRenderItem& item = items[i];
         const float opacity = std::clamp(item.opacity, 0.0f, 1.0f);
         const float visualScale = std::clamp(item.zoom * item.pressScale, 0.80f, 2.00f);
-        const int scaledIconSize = fit ? std::min(iconSize,fitSize) :
-            std::max(1, static_cast<int>(std::lround(iconSize * visualScale)));
+        const int scaledIconSize=std::max(1,static_cast<int>(std::lround(iconSize*visualScale)));
         const int centerX = panelLeft + lineWidth * 2 + horizontalPadding +
             static_cast<int>(i) * (iconSize + itemGap) + iconSize / 2 +
             (static_cast<int>(i) >= safePinnedCount ? sectionDividerGap : 0) +
             static_cast<int>(std::lround(item.xOffset));
         const int iconX = centerX - scaledIconSize / 2;
-        const int animationDisplacement = fit ? 0 : static_cast<int>(std::lround((scaledIconSize - iconSize) * 0.55f)) +
-            static_cast<int>(std::lround(item.bounceOffset * iconSize));
-        const int iconY = iconCenterY - scaledIconSize / 2 + (topDock ? animationDisplacement : -animationDisplacement);
-        if (item.hitRect) {
-            if(fit) *item.hitRect=RECT{centerX-iconSize/2,top,centerX+(iconSize+1)/2,bottom};
-            else *item.hitRect = RECT{ iconX - 3, iconY - 3, iconX + scaledIconSize + 3, iconY + scaledIconSize + 3 };
+        const int animationDisplacement=static_cast<int>(std::lround((scaledIconSize-iconSize)*.55f))+
+            static_cast<int>(std::lround(item.bounceOffset*iconSize));
+        const int iconY=iconCenterY-scaledIconSize/2;
+        const float dy=centerOffset+(topDock?animationDisplacement:-animationDisplacement)*normalWeight;
+        // Scale the tile, shadow and cached bitmap together. Rounding the
+        // physical icon edge on every frame would give a one-pixel staircase.
+        const float edge=std::max(1.f,iconSize-frame.iconLoss+(scaledIconSize-iconSize)*normalWeight);
+        const float scale=edge/scaledIconSize;
+        if(item.hitRect) {
+            if(frame.compact>.5f) *item.hitRect=RECT{centerX-iconSize/2,std::lround(top),
+                centerX+(iconSize+1)/2,std::lround(bottom)};
+            else {
+                const int pad=static_cast<int>(std::lround((scaledIconSize-edge)*.5f));
+                const int y=iconY+static_cast<int>(std::lround(dy));
+                *item.hitRect=RECT{iconX+pad-3,y+pad-3,iconX+scaledIconSize-pad+3,y+scaledIconSize-pad+3};
+            }
         }
-
-        // Apply a tiny non-uniform transform around the icon center. It affects
-        // the icon, its contact shadow and highlight together, creating a soft
-        // top/bottom squash without changing the dock slot or drag hit target.
-        const float jellyX = std::clamp(item.jellyScaleX, 0.66f, 1.42f);
-        const float jellyY = std::clamp(item.jellyScaleY, 0.66f, 1.42f);
-        const float jellyShear = std::clamp(item.jellyShear, -0.24f, 0.24f);
-        const float jellyCenterX = static_cast<float>(centerX);
-        const float jellyCenterY = static_cast<float>(iconY) + static_cast<float>(scaledIconSize) * 0.5f;
+        const float jellyX=scale*std::clamp(item.jellyScaleX,.66f,1.42f);
+        const float jellyY=scale*std::clamp(item.jellyScaleY,.66f,1.42f);
+        const float jellyShear=scale*std::clamp(item.jellyShear,-.24f,.24f);
+        const float jellyCenterX=static_cast<float>(centerX);
+        const float jellyCenterY=iconY+scaledIconSize*.5f;
         const D2D1_MATRIX_3X2_F jellyTransform{
-            jellyX, jellyShear, jellyShear, jellyY,
-            jellyCenterX * (1.0f - jellyX) - jellyCenterY * jellyShear,
-            jellyCenterY * (1.0f - jellyY) - jellyCenterX * jellyShear
+            jellyX,jellyShear,jellyShear,jellyY,
+            jellyCenterX*(1.f-jellyX)-jellyCenterY*jellyShear,
+            jellyCenterY*(1.f-jellyY)-jellyCenterX*jellyShear+dy
         };
         m_target->SetTransform(&jellyTransform);
 

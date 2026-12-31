@@ -123,8 +123,16 @@ void checkShellPanels(RECT screen) {
     const auto fit=c.fit(screen,layout.dock,{},96,1300);
     assert(fit.height && placement::fitted(box(screen),box(layout.dock),fit).top>=screen.bottom-35);
     c.settle(p,1450,layout);
+    // Fitting the dock and repositioning the popup must not compete.
+    assert(!p.moves && GetWindowRect(window,&r) && r.bottom==screen.bottom-40);
+    assert(c.fit(screen,layout.dock,{},96,1500)==fit);
+    assert(c.forget(window) && !c.forget(window));
+    assert(c.fit(screen,layout.dock,{},96,1510)==placement::Fit{});
+    // A fresh opening of the same handle can be repositioned again.
+    p={window,pid,Kind::QuickLink,1600};
+    c.settle(p,1600,layout);
     assert(p.moves==1 && GetWindowRect(window,&r) && r.bottom==layout.bar.top-10);
-    assert(c.fit(screen,layout.dock,{},96,1500)==placement::Fit{});
+    assert(c.fit(screen,layout.dock,{},96,1700)==placement::Fit{});
     assert(GetForegroundWindow()==fg);
     c.forget(window);
     assert(!c.tracking() && !c.blocksHover());

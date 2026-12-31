@@ -1,10 +1,10 @@
 # Graphite Dock for Windows 11
 
-**0.31.17 · Windows 11 x64 · C++20**
+**0.31.18 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
-Version 0.31.17 checks Win+X, Start, Search, quick settings and notification panel placement with either taskbar mode. If Windows restores a panel over the bottom dock, the dock can temporarily fit below it or move alongside it when space permits. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
+Version 0.31.18 animates the bottom dock and its icons together when Windows panels need more room. Opening a context menu keeps the dock animation running. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
 
 ## Taskbar replacement (experimental)
 

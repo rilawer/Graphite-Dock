@@ -301,7 +301,7 @@ Action show(HWND owner,Options& options) {
     SetFocus(popup);
     MSG message{};
     while(!panel.done) {
-        auto ok=GetMessageW(&message,nullptr,0,0);
+        auto ok=::popup::frames.next(message);
         if(ok<=0) {if(!ok) PostQuitMessage(static_cast<int>(message.wParam));break;}
         TranslateMessage(&message);
         DispatchMessageW(&message);

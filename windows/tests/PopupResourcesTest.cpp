@@ -1,9 +1,25 @@
 #include <windows.h>
+#include "ui/ContextMenu.h"
+#include <cassert>
 #include <iostream>
 #include <objbase.h>
 bool ExerciseHiddenPopup();
 
+static void checkPopupFrames() {
+    // Emulate an animation wakeup while the nested menu pump owns input.
+    HANDLE timer=CreateEventW(nullptr,FALSE,TRUE,nullptr);
+    assert(timer);
+    static int frames{};
+    popup::FramePump pump{timer,[] { ++frames; }};
+    MSG msg{};
+    PeekMessageW(&msg,nullptr,0,0,PM_NOREMOVE);
+    assert(PostThreadMessageW(GetCurrentThreadId(),WM_APP+100,0,0));
+    do {assert(pump.next(msg)>0);} while(msg.message!=WM_APP+100);
+    assert(frames==1);
+    CloseHandle(timer);
+}
 int main() {
+    checkPopupFrames();
     if (FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) return 4;
     struct Cleanup { ~Cleanup(){ CoUninitialize(); } } cleanup;
     for(int i=0;i<4;++i) if(!ExerciseHiddenPopup()) return 1;

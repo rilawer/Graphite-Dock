@@ -1,7 +1,7 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
-#include "graphics/Motion.h"
+#include "graphics/MenuMotion.h"
 #include <cassert>
 #include <iostream>
 #include <vector>
@@ -10,7 +10,64 @@ struct Icon {
     float opacity{1.f}, zoom{1.f}, spread{}, collapse{}, shift{};
 };
 
+static void checkMenuMotion() {
+    using namespace motion;
+    constexpr placement::Rect screen{0,0,1920,1080},normal{600,985,1320,1050};
+    for(int dpi:{96,120,144,168,192}) {
+        const int icon=48*dpi/96;
+        const placement::Fit fit{36*dpi/96,3*dpi/96,0};
+        const auto goal=MenuFrame::from(fit,65,21,9,icon);
+        assert(placement::same(goal.presented(normal),placement::fitted(screen,normal,fit)));
+        float sample=0;
+        for(int hz:{60,120,144,240}) {
+            MenuMotion m;
+            const auto dt=1.f/hz;
+            assert(m.retarget(goal) && !m.retarget(goal));
+            assert(m.current==MenuFrame{});
+            for(int i=0;i<hz/12;++i) {
+                const auto before=m.current;
+                assert(m.advance(dt));
+                assert(m.current.compact>before.compact && m.current.compact-before.compact<.18f);
+                assert(m.current.iconLoss>=before.iconLoss);
+            }
+            if(hz==60) sample=m.current.top;
+            assert(std::abs(sample-m.current.top)<.001f);
+            const auto midway=m.current,velocity=m.velocity;
+            assert(m.retarget({}) && m.current==midway && m.velocity==velocity);
+            for(int i=0;i<hz && m.running;++i) {
+                m.advance(dt);
+                assert(m.current.compact>=0 && m.current.compact<=1);
+            }
+            assert(!m.running && m.current==MenuFrame{} && m.velocity==MenuFrame{});
+            for(auto target:{goal,MenuFrame::from({0,0,-227},65,21,9,icon),MenuFrame{}}) {
+                assert(m.retarget(target));
+                for(int i=0;i<hz && m.running;++i) {
+                    const auto prev=m.current;
+                    m.advance(dt);
+                    assert(!m.retarget(target));
+                    assert(std::abs(m.current.shift-prev.shift)<42.f);
+                    assert(std::abs(m.current.compact-prev.compact)<.18f);
+                    assert(!placement::empty(m.current.presented(normal)));
+                }
+                assert(!m.running && m.current==target);
+            }
+            m.retarget(goal);
+            m.advance(3.f);
+            assert(m.current.compact>0.f && m.current.compact<.3f);
+            for(int i=0;i<200;++i) {
+                m.retarget(i%2?goal:MenuFrame{});
+                m.advance(dt);
+                assert(m.current.compact>=0.f && m.current.compact<=1.f);
+            }
+            m.retarget({});
+            for(int i=0;i<hz && m.running;++i) m.advance(dt);
+            assert(m.current==MenuFrame{} && !m.running);
+        }
+    }
+}
+
 int main() {
+    checkMenuMotion();
     using namespace motion;
     int cases = 0;
     for (float ratio : {.4f, .57f, .81f, .84f, 1.f}) {

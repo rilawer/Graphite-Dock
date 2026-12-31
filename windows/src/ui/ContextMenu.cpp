@@ -294,7 +294,7 @@ UINT TrackDarkDockMenu(HWND owner,PopupAnchor anchor,const Entries& entries,
     SetTimer(s.window,watch,40,nullptr);
     while(!s.done) {
         MSG m{};
-        const BOOL status=GetMessageW(&m,nullptr,0,0);
+        const BOOL status=popup::frames.next(m);
         if(status<=0) {
             if(!status) PostQuitMessage(static_cast<int>(m.wParam));
             s.result=0;break;
