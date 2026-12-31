@@ -1,4 +1,6 @@
 #include "platform/TraySource.h"
+#include "platform/TrayMask.h"
+#include "platform/TrayDiscord.h"
 #include "platform/TrayRules.h"
 #include "platform/TrayFrames.h"
 #include "platform/TrayCleanup.h"
@@ -296,12 +298,16 @@ std::vector<Button> buttons(Job& job,bool overflowOnly=false) {
 // Leave an already open flyout alone. Never reveal Shell_TrayWnd.
 struct FlyoutSession {
     Job& job;
+    mask::Clip clip;
     ~FlyoutSession() {job.dismissFlyout();}
     bool open() {
         const DWORD shell=explorerPid();
         if(!shell || job.cancelled) return false;
         HWND w=overflowWindow(shell);
         if(w && IsWindowVisible(w)) {job.expansion="already-visible";return true;}
+        // An uncreated HWND cannot be clipped before its first frame. Only
+        // the startup preparation, while the bar is visible, may invoke the arrow.
+        if(!w && !job.preparing) {job.expansion="no-flyout";return false;}
         if(!w && job.chevron && job.chevron->shell==shell) {
             job.expansion="stale-chevron";
             auto& link=job.chevron;
@@ -336,11 +342,16 @@ struct FlyoutSession {
         if(!w) {if(!job.chevron || job.chevron->shell!=shell) job.expansion="no-flyout";return false;}
         if(job.cancelled) return false;
         if(!IsWindowVisible(w)) {
-            if(!liveOwner(w,shell) || !ShowWindowAsync(w,SW_SHOWNOACTIVATE)) {
+            if(job.context) {
+                job.stage="clip";
+                if(!clip.apply(w,shell)) {job.expansion="clip-failed";return false;}
+                job.masked=true;
+            }
+            if(job.cancelled || !liveOwner(w,shell) || !ShowWindowAsync(w,SW_SHOWNOACTIVATE)) {
                 job.expansion="show-failed";return false;
             }
             job.openedFlyout=w;
-            job.expansion="show";
+            job.expansion=job.masked?"masked":"show";
         }
         return !job.cancelled;
     }
@@ -608,6 +619,10 @@ bool activate(Job& job) {
     job.resolvedPid=t.pid;job.resolvedId=t.id;job.route=handlerName(handler(t.owner,t.id));
     if(t.owner && !liveOwner(t.owner,t.pid)) {job.method="owner-changed";return false;}
     if(!job.context && steam::open(job)) return true;
+    if(!job.context && identity(t)==Product::Discord && t.pid && !job.ambiguous && job.allowAlias) {
+        auto image=frames::pathOf(t.pid);
+        if(discord::eligible(job,image)) return discord::open(job,frames::family(t,image));
+    }
     MenuWatch watch(job,t);
     auto stopped=[&] {
         return job.cancelled || (job.context && GetTickCount64()>=job.started+Job::menuBudget-100) ||
@@ -696,6 +711,9 @@ bool activate(Job& job) {
                     Sleep(pass?55:25);
                     if(stopped()) break;
                     if(!IsWindowVisible(overflowWindow(explorerPid()))) continue;
+                    if(job.masked && !mask::clipped(flyout.clip.window)) {
+                        job.expansion="clip-lost";break;
+                    }
                     auto expanded=buttons(job,true);
                     job.expandedButtons=expanded.size();
                     // A hidden icon can have an empty or stale rectangle until

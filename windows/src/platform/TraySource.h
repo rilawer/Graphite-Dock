@@ -56,7 +56,8 @@ struct Job {
     Item target;
     std::shared_ptr<Endpoint> chevron;
     size_t bridges{},overflowButtons{},expandedButtons{};
-    bool preparing{};
+    bool preparing{},masked{};
+    RECT cell{};
     HRESULT chevronResult=E_PENDING;
     const char* expansion="none";
     std::atomic<HWND> openedFlyout{};

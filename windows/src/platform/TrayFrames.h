@@ -58,7 +58,7 @@ struct Search {
     HWND frame{};
     DWORD pid{};
     int best{},ties{};
-    bool steamMain{};
+    bool steamMain{},discordMain{};
 };
 inline BOOL CALLBACK visit(HWND w,LPARAM param) {
     auto& m=*reinterpret_cast<Search*>(param);
@@ -77,6 +77,12 @@ inline BOOL CALLBACK visit(HWND w,LPARAM param) {
     GetWindowTextW(w,title,512);
     GetClassNameW(w,cls,128);
     if(m.steamMain && (!IsWindowVisible(w) || _wcsicmp(title,L"Steam"))) return TRUE;
+    if(m.discordMain) {
+        if(wcscmp(cls,L"Chrome_WidgetWin_1") || GetWindow(w,GW_OWNER) ||
+           (ex&WS_EX_TOOLWINDOW) || (!(style&WS_THICKFRAME) && !(ex&WS_EX_APPWINDOW) && !known))
+            return TRUE;
+        if(!known && !wcsstr(title,L"Discord") && !wcsstr(title,L"discord")) return TRUE;
+    }
     if(!known && !title[0]) return TRUE;
     // Exclude the invisible tool hosts used by browsers and frameworks.
     if(!known && (!(style&(WS_CAPTION|WS_THICKFRAME)) && !(ex&WS_EX_APPWINDOW) &&
@@ -88,16 +94,9 @@ inline BOOL CALLBACK visit(HWND w,LPARAM param) {
     else if(score==m.best) ++m.ties;
     return TRUE;
 }
-inline bool restore(Job& job) {
+inline bool restoreFound(Job& job,const Search& search) {
     const auto& t=job.target;
-    if(!t.pid || job.cancelled || (!t.owner && t.image.empty())) return false;
-    const auto image=pathOf(t.pid);
-    if(image.empty() || (!t.owner && _wcsicmp(image.c_str(),t.image.c_str()))) return false;
-    const auto leaf=image.substr(image.find_last_of(L"\\/")+1);
-    if(!_wcsicmp(leaf.c_str(),L"explorer.exe") || !_wcsicmp(leaf.c_str(),L"ApplicationFrameHost.exe")) return false;
-    const auto allowed=family(t,image);
-    Search search{allowed,job.remembered};
-    EnumWindows(visit,reinterpret_cast<LPARAM>(&search));
+    const auto& allowed=search.allowed;
     const HWND w=search.frame;
     if(search.ties!=1 || job.cancelled || pidOf(w)!=search.pid || (t.owner && pidOf(t.owner)!=t.pid) ||
        _wcsicmp(pathOf(search.pid).c_str(),allowed.at(search.pid).c_str())) return false;
@@ -118,5 +117,17 @@ inline bool restore(Job& job) {
         Sleep(10);
     }
     return false;
+}
+inline bool restore(Job& job) {
+    const auto& t=job.target;
+    if(!t.pid || job.cancelled || (!t.owner && t.image.empty())) return false;
+    const auto image=pathOf(t.pid);
+    if(image.empty() || (!t.owner && _wcsicmp(image.c_str(),t.image.c_str()))) return false;
+    const auto leaf=image.substr(image.find_last_of(L"\\/")+1);
+    if(!_wcsicmp(leaf.c_str(),L"explorer.exe") || !_wcsicmp(leaf.c_str(),L"ApplicationFrameHost.exe")) return false;
+    const auto allowed=family(t,image);
+    Search search{allowed,job.remembered};
+    EnumWindows(visit,reinterpret_cast<LPARAM>(&search));
+    return restoreFound(job,search);
 }
 }

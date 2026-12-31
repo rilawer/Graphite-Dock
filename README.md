@@ -1,10 +1,10 @@
 # Graphite Dock for Windows 11
 
-**0.31.14 · Windows 11 x64 · C++20**
+**0.31.15 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
-Version 0.31.14 prepares the Windows notification overflow before hiding the taskbar so context clicks can find icons even after a fresh Explorer start. The Windows icon list may appear briefly. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
+Version 0.31.15 keeps Explorer’s icon grid clipped during context requests, anchors detected menus to the tray and restores Discord windows. The Windows list may appear briefly during initial setup. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
 
 ## Taskbar replacement (experimental)
 
@@ -52,7 +52,7 @@ Keep the resource folders beside the executable. Settings and pinned apps live i
 
 ## Testing
 
-The Windows workflow builds the app and runs 17 tests. TrayPanelTest renders synthetic icons at 96, 120, 144 and 192 DPI. The separate Tray-Render-Tests artifact contains premultiplied BGRA frames with pixel dimensions in each filename. Validate live thumbnails, media controls and display scaling on an interactive Windows desktop. To run the portable logic tests on other platforms with a C++20 compiler, use
+The Windows workflow builds the app and runs 18 tests. TrayPanelTest renders synthetic icons at 96, 120, 144 and 192 DPI. The separate Tray-Render-Tests artifact contains premultiplied BGRA frames with pixel dimensions in each filename. Validate live thumbnails, media controls and display scaling on an interactive Windows desktop. To run the portable logic tests on other platforms with a C++20 compiler, use
 
 ```sh
 cmake -S windows -B build-tests -DCMAKE_BUILD_TYPE=Release

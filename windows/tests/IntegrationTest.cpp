@@ -1,6 +1,9 @@
 #include "platform/WorkArea.h"
 #include "platform/TraySource.h"
 #include <cassert>
+#include <thread>
+#include "platform/TrayMask.h"
+#include "platform/TrayDiscord.h"
 #include "platform/TrayEvents.h"
 #include "platform/TrayLookup.h"
 #include <iostream>
@@ -161,6 +164,7 @@ void testEmptyTray() {
         MSG m{};
         while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&m);
         if(!button && IsWindowVisible(root)) {
+            assert(tray::mask::clipped(root));
             button=CreateWindowExW(0,L"BUTTON",L"Steam",WS_CHILD|WS_VISIBLE,
                 12,12,100,36,bridge,nullptr,instance,nullptr);
             assert(button);
@@ -179,7 +183,7 @@ void testEmptyTray() {
     repeat->context=repeat->action=repeat->allowAlias=true;
     repeat->testContext=[]()->HRESULT {
         ++requests;
-        if(!IsWindowVisible(tray::testFlyout)) return E_FAIL;
+        if(!IsWindowVisible(tray::testFlyout) || !tray::mask::clipped(tray::testFlyout)) return E_FAIL;
         requestedAt=GetTickCount64();
         return S_OK;
     };
@@ -200,6 +204,7 @@ void testEmptyTray() {
     assert(repeat->ready && requests==1 && repeat->success && repeat->popup==popup);
     assert(!repeat->cachedAttempt && repeat->freshAttempt && !IsWindowVisible(root));
     assert(IsWindowVisible(popup));
+    assert(repeat->masked && !tray::mask::clipped(root) && !GetPropW(root,tray::mask::marker));
     DestroyWindow(popup);
     // If the user opened the flyout, a lookup miss must leave it visible.
     ShowWindow(root,SW_SHOWNOACTIVATE);
@@ -289,14 +294,100 @@ void testMissingFlyout() {
             return S_OK;
         };
         run(job,popup);
-        assert(job->success && requests==1 && job->popup==popup && job->expandedButtons==1);
-        assert(clicks==pass+1 && job->aliasMatch && job->freshAttempt);
-        if(pass) assert(!job->accessible && std::string_view(job->expansion)=="chevron");
+        assert(clicks==1); // a context click must never invoke the system arrow
+        if(!pass) {
+            assert(job->success && requests==1 && job->popup==popup && job->expandedButtons==1);
+            assert(job->aliasMatch && job->freshAttempt && job->masked);
+            assert(!tray::mask::clipped(tray::testFlyout));
+        } else {
+            assert(!job->success && !requests && !tray::testFlyout.load() && job->chevron);
+            assert(std::string_view(job->expansion)=="no-flyout");
+        }
         DestroyWindow(popup);
-        DestroyWindow(tray::testFlyout.exchange(nullptr));
+        if(auto grid=tray::testFlyout.exchange(nullptr)) DestroyWindow(grid);
     }
     tray::testTaskbar=nullptr;
     DestroyWindow(bar);
+}
+void testDiscordOpen() {
+    auto instance=GetModuleHandleW(nullptr);
+    WNDCLASSW cls{};
+    cls.hInstance=instance;cls.lpfnWndProc=DefWindowProcW;cls.lpszClassName=L"Chrome_WidgetWin_1";
+    assert(RegisterClassW(&cls));
+    HWND host=CreateWindowExW(0,L"Electron_NotifyIconHostWindow",L"",WS_POPUP,
+        0,0,0,0,nullptr,nullptr,instance,nullptr);
+    HWND overlay=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"Discord",WS_POPUP,
+        -4000,-4000,400,320,nullptr,nullptr,instance,nullptr);
+    auto createMain=[&] {
+        return CreateWindowExW(WS_EX_APPWINDOW,cls.lpszClassName,L"General | Discord",WS_OVERLAPPEDWINDOW,
+            -4000,-4000,650,480,nullptr,nullptr,instance,nullptr);
+    };
+    HWND frame=createMain();
+    assert(frame && host && overlay);
+    auto pid=GetCurrentProcessId();
+    const std::map<DWORD,std::wstring> group{{pid,tray::frames::pathOf(pid)}};
+    tray::Job job;
+    job.target.name=L"Discord";job.target.pid=pid;job.target.id=3;job.target.owner=host;
+    job.allowAlias=true;
+    assert(tray::discord::eligible(job,L"Discord.exe"));
+    assert(!tray::discord::eligible(job,L"DiscordHelper.exe"));
+    job.context=true;
+    assert(!tray::discord::eligible(job,L"Discord.exe"));
+    job.context=false;
+    for(int pass=0;pass<3;++pass) {
+        if(pass==1) ShowWindow(frame,SW_MINIMIZE);
+        if(pass==2) {DestroyWindow(frame);frame=nullptr;}
+        job.nativeSent=false;
+        std::atomic<bool> done{};
+        bool ok=false;
+        std::thread worker([&] {ok=tray::discord::open(job,group);done=true;});
+        int posts=0;
+        auto until=GetTickCount64()+3000;
+        while(!done && GetTickCount64()<until) {
+            MSG m{};
+            while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) {
+                if(m.hwnd==host && m.message==WM_APP+1) {
+                    assert(pass==2 && !frame && m.wParam==3 && m.lParam==WM_LBUTTONDBLCLK);
+                    ++posts;frame=createMain();
+                    ShowWindow(frame,SW_SHOWNOACTIVATE);
+                } else DispatchMessageW(&m);
+            }
+            Sleep(2);
+        }
+        assert(done);
+        worker.join();
+        assert(ok && posts==(pass==2) && job.nativeSent==(pass==2));
+        assert(IsWindowVisible(frame) && !IsIconic(frame) && !IsWindowVisible(overlay));
+    }
+    DestroyWindow(frame);DestroyWindow(overlay);DestroyWindow(host);
+}
+void testRestoreClip() {
+    HWND w=CreateWindowExW(WS_EX_TOOLWINDOW,L"TopLevelWindowForOverflowXamlIsland",L"",WS_POPUP,
+        -4000,-4000,240,200,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    const auto pid=GetCurrentProcessId();
+    assert(w && SetWindowRgn(w,CreateRectRgn(3,4,123,128),FALSE));
+    {
+        tray::mask::Clip session;
+        assert(session.apply(w,pid) && tray::mask::clipped(w));
+        ShowWindow(w,SW_SHOWNOACTIVATE);
+        tray::mask::recover(w,pid,pid+1);
+        assert(tray::mask::clipped(w));
+    }
+    RECT rect{};
+    assert(!IsWindowVisible(w) && !GetPropW(w,tray::mask::marker));
+    assert(GetWindowRgnBox(w,&rect)==SIMPLEREGION && rect.left==3 && rect.bottom==128);
+    ShowWindow(w,SW_SHOWNOACTIVATE);
+    {tray::mask::Clip session;assert(!session.apply(w,pid));}
+    assert(IsWindowVisible(w));
+    ShowWindow(w,SW_HIDE);
+    assert(SetWindowRgn(w,nullptr,FALSE));
+    {
+        tray::mask::Clip session;
+        assert(session.apply(w,pid));
+        tray::mask::recover(w,pid,pid);
+        assert(!tray::mask::clipped(w) && !GetPropW(w,tray::mask::marker));
+    }
+    DestroyWindow(w);
 }
 void testSnapshot() {
     std::vector<BYTE> png{137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,16,0,0,0,16,8,6,0,0,0,31,243,255,97,0,0,0,25,73,68,65,84,120,156,99,16,170,89,245,159,18,204,48,106,192,168,1,163,6,12,23,3,0,132,242,55,31,51,34,103,249,0,0,0,0,73,69,78,68,174,66,96,130};
@@ -431,7 +522,7 @@ void testSteam() {
 int main() {
     testCleanup();testIconPriority();testSteam();
     testSnapshot();testStaleFrame();
-    testEvents(true);testEvents(false);testMenuTracking();testDelayedMenu();testDiscordGuid();testEmptyTray();testMissingFlyout();
+    testEvents(true);testEvents(false);testMenuTracking();testDelayedMenu();testDiscordGuid();testEmptyTray();testMissingFlyout();testRestoreClip();testDiscordOpen();
     RECT s{0,0,1920,1080};
     for(auto b:{RECT{0,0,1920,48},RECT{0,1032,1920,1080},RECT{0,0,48,1080},RECT{1872,0,1920,1080}}) {
         RECT work{};

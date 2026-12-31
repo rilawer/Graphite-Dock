@@ -1,6 +1,7 @@
 #include <iterator>
 #include "platform/WorkArea.h"
 #include "platform/Taskbar.h"
+#include "platform/TrayMask.h"
 #include "platform/Startup.h"
 #include <cwchar>
 
@@ -92,12 +93,17 @@ int guard(const wchar_t* parentId) {
 #endif
     // No persistent changes to Explorer, work areas or auto-hide settings.
     HANDLE waits[]={parent.value,signals.stop.value,signals.wake.value};
+    struct ReleaseOverflow {
+        DWORD dock;
+        ~ReleaseOverflow(){tray::mask::recoverShell(dock);}
+    } release{pid};
     Bar bar;
     unsigned missing=0;
     for(;;) {
         if(parent.signalled() || signals.stop.signalled()) return 0;
         if(signals.show.signalled()) {
             bar.restore();
+            tray::mask::recoverShell(pid);
             ResetEvent(signals.owned.value);
         } else {
             if(!bar.valid()) {

@@ -527,6 +527,12 @@ struct Panel {
             action->context=right;action->twice=twice;
             action->target=items[key];
             action->chevron=chevron;
+            if(right) for(const auto& cell:cells) if(cell.key==key) {
+                action->cell=cell.rect;
+                action->cell.top=cell.rect.top<bar.top?grid.top:bar.top;
+                MapWindowPoints(window,nullptr,reinterpret_cast<POINT*>(&action->cell),2);
+                break;
+            }
             if(artwork(items[key].name)==Artwork::Eject) {
                 for(const auto& cell:cells) if(cell.key==key) {
                     auto& target=action->device;
@@ -568,8 +574,9 @@ struct Panel {
         }
         cancelClick();
         lastKey=id;lastClick=now;lastSucceeded=false;
-        // Both Steam click types use one main-window action.
-        if(items[key].pid && identity(items[key])==Product::Steam && uniqueProduct(items,Product::Steam)==key) {
+        // Open a verified main window immediately, suppress duplicate clicks.
+        const auto brand=identity(items[key]);
+        if(items[key].pid && (brand==Product::Steam || brand==Product::Discord) && uniqueProduct(items,brand)==key) {
             click(key,false);return;
         }
         // A known frame can open immediately. For accessibility-only icons wait
@@ -588,10 +595,16 @@ struct Panel {
         if(ejectRequestedAt && !aborted && !action->devicePopup && now<deadline) {
             if(auto menu=newDeviceMenu(action->device)) {
                 action->devicePopup=menu;
-                action->deviceMoved=positionDeviceMenu(menu,action->device.anchor,px(8));
+                action->deviceMoved=positionTrayMenu(menu,action->device.anchor,px(8));
             } else if(now<ejectRequestedAt+800) return;
         }
-        if(!aborted && !action->ready && now<deadline && !action->devicePopup) return;
+        // ShowContextMenu can stay blocked until the user dismisses the
+        // app menu. Track it on the UI timer as well as on the worker.
+        HWND observed{};
+        if(!aborted && action->context && action->armed && !action->devicePopup && !action->ready &&
+           action->openedFlyout.load() && !IsRectEmpty(&action->cell))
+            observed=probeMenu(action->menus,action->point);
+        if(!aborted && !action->ready && now<deadline && !action->devicePopup && !observed) return;
         KillTimer(window,resultTimer);
         action->cancelled=true;
         action->dismissFlyout();
@@ -600,7 +613,7 @@ struct Panel {
         // A provider can block inside ShowContextMenu until the menu closes.
         // On timeout inspect the published targets, never the running job's
         // mutable result fields. Do not cover a visible menu with our own.
-        HWND popup=ready?completed->popup:nullptr;
+        HWND popup=ready?completed->popup:observed;
         DWORD pid=ready?completed->menuPid:0;
         bool ok=ready && completed->success;
         if(completed->devicePopup && IsWindowVisible(completed->devicePopup)) {
@@ -616,6 +629,10 @@ struct Panel {
             }
             ok=pid!=0;
         }
+        bool placed=completed->deviceMoved;
+        if(ok && !aborted && completed->context && popup && !completed->devicePopup &&
+           !IsRectEmpty(&completed->cell) && transientMenu(popup,pid))
+            placed=positionTrayMenu(popup,completed->cell,px(8));
         if(!logs.empty()) try {
             std::ofstream out(logs/L"runtime-windows.log",std::ios::app);
             const auto& t=completed->target;
@@ -629,14 +646,14 @@ struct Panel {
                                     ready?completed->method:"timeout")
                <<" double="<<completed->twice<<" timeout="<<(!ready && !aborted && !ok)<<" ambiguous="<<completed->ambiguous
                <<" stage="<<completed->stage.load()<<" menu_pid="<<pid
-               <<" eject="<<(ejectRequestedAt!=0)<<" positioned="<<completed->deviceMoved;
+               <<" eject="<<(ejectRequestedAt!=0)<<" positioned="<<placed;
             if(ready && completed->context) {
                 out<<" rebound="<<completed->rebound<<" target_pid="<<completed->resolvedPid
                    <<" target_id="<<completed->resolvedId<<" family="<<completed->menus.processes.size()<<" foreground="<<completed->foregroundGranted
                    <<" posted="<<completed->nativeSent<<" post_error="<<completed->postError
                    <<" cache_call="<<completed->cachedAttempt<<" fresh_call="<<completed->freshAttempt
                    <<" alias="<<completed->aliasMatch<<" rect="<<completed->boundsMatch
-                   <<" hidden_deferred="<<completed->deferredHidden
+                   <<" masked="<<completed->masked<<" hidden_deferred="<<completed->deferredHidden
                    <<" buttons="<<completed->accessible<<" bridges="<<completed->bridges
                    <<" overflow="<<completed->overflowButtons<<" expand="<<completed->expansion
                    <<" expanded_buttons="<<completed->expandedButtons<<" chevron="<<bool(completed->chevron)
@@ -648,7 +665,7 @@ struct Panel {
         if(!completed->context) {
             lastSucceeded=ok;
             const bool retry=std::exchange(retryDouble,false);
-            if(!ok && retry && !completed->twice) {
+            if(!ok && retry && !completed->twice && identity(completed->target)!=Product::Discord) {
                 for(int i=0;i<size();++i) if(token(items[i])==token(completed->target)) {
                     click(i,false,true);return;
                 }

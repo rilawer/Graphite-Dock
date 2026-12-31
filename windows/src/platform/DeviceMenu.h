@@ -28,7 +28,7 @@ inline HWND newDeviceMenu(const MenuTargets& targets) {
     },reinterpret_cast<LPARAM>(&state));
     return state.match;
 }
-inline bool positionDeviceMenu(HWND menu,RECT cell,int gap) {
+inline bool positionTrayMenu(HWND menu,RECT cell,int gap) {
     MONITORINFO info{sizeof(info)};
     RECT r{};
     if(IsRectEmpty(&cell) || !GetWindowRect(menu,&r) || IsRectEmpty(&r) ||

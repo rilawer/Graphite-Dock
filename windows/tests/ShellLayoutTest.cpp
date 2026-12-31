@@ -63,7 +63,7 @@ void CALLBACK menuTimer(HWND hwnd,UINT,UINT_PTR id,DWORD) {
     if(menu) {
         located=true;
         RECT rect{};
-        if(tray::positionDeviceMenu(menu,targets.anchor,8) && GetWindowRect(menu,&rect))
+        if(tray::positionTrayMenu(menu,targets.anchor,8) && GetWindowRect(menu,&rect))
             moved=rect.left>100 && rect.bottom==targets.anchor.top-8;
     }
     if(located || ++ticks>20) {
