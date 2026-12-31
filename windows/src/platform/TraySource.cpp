@@ -128,19 +128,42 @@ struct Button {
 };
 std::shared_ptr<Endpoint> retain(const Button& button);
 
+// Some XAML providers expose only a generic button and its localized
+// accessibility label. Never treat a partial match or an app title as a command.
+constexpr const wchar_t* chevronLabels[]={
+    L"Show hidden icons",L"Hidden icons",L"Hidden icon menu",L"Show hidden icons menu",
+    L"Показать скрытые значки",L"Отображать скрытые значки",L"Скрытые значки",
+    L"Меню скрытых значков",L"Показать скрытые значки в области уведомлений"
+};
+bool chevronLabel(BSTR label) {
+    if(label) for(auto text:chevronLabels) if(!_wcsicmp(label,text)) return true;
+    return false;
+}
 bool isChevron(IUIAutomationElement* element) {
     BSTR cls{},id{};
     element->get_CurrentClassName(&cls);
     element->get_CurrentAutomationId(&id);
     const std::wstring_view c=cls?cls:L"",a=id?id:L"";
-    const bool match=c==L"SystemTray.ChevronIconView" || c==L"ChevronIconView" ||
+    bool match=c==L"SystemTray.ChevronIconView" || c==L"ChevronIconView" ||
         a==L"SystemTrayChevron" || a==L"ChevronButton" || a==L"SystemTrayChevronIcon";
+    if(!match && (c==L"Button" || c==L"ToggleButton" || c==L"SystemTray.NormalButton" ||
+                  c==L"SystemTray.Button" || c.empty()) && a!=L"NotifyItemIcon") {
+        CONTROLTYPEID type{};
+        if(SUCCEEDED(element->get_CurrentControlType(&type)) && type==UIA_ButtonControlTypeId) {
+            BSTR name{},help{};
+            element->get_CurrentName(&name);
+            if(!chevronLabel(name)) element->get_CurrentHelpText(&help);
+            match=chevronLabel(name) || chevronLabel(help);
+            SysFreeString(name);SysFreeString(help);
+        }
+    }
     SysFreeString(cls);SysFreeString(id);
     return match;
 }
 HWND overflowWindow(DWORD shell) {
 #ifdef GRAPHITE_SHELL_TEST
-    return process(testFlyout)==shell?testFlyout:nullptr;
+    HWND w=testFlyout.load();
+    return process(w)==shell?w:nullptr;
 #else
     for(auto cls:{L"TopLevelWindowForOverflowXamlIsland",L"NotifyIconOverflowWindow"}) {
         HWND w=FindWindowW(cls,nullptr);
@@ -177,13 +200,21 @@ std::vector<Button> buttons(Job& job,bool overflowOnly=false) {
     for(auto c:{L"SystemTray.ChevronIconView",L"ChevronIconView"}) add(bar,UIA_ClassNamePropertyId,c);
     for(auto id:{L"SystemTrayChevron",L"ChevronButton",L"SystemTrayChevronIcon"})
         add(bar,UIA_AutomationIdPropertyId,id);
+    Condition labels;
+    if(!overflowOnly && (job.preparing || job.context) && !overflowWindow(shell)) {
+        for(auto text:chevronLabels) {
+            add(labels,UIA_NamePropertyId,text);
+            add(labels,UIA_HelpTextPropertyId,text);
+        }
+    }
+    bool freshChevron=false;
     if(!bar || !overflow) return {};
     auto collect=[&](HWND window,bool flyout,bool bridge) {
         if(job.cancelled || process(window)!=shell) return;
         ComPtr<IUIAutomationElement> node;
         if(FAILED(automation->ElementFromHandle(window,&node)) || !node) return;
         if(bridge) ++job.bridges;
-        auto read=[&](TreeScope scope,IUIAutomationCondition* condition) {
+        auto read=[&](TreeScope scope,IUIAutomationCondition* condition,bool chevronOnly=false) {
             ComPtr<IUIAutomationElementArray> list;
             if(FAILED(node->FindAll(scope,condition,&list)) || !list) return;
             int n{};
@@ -194,9 +225,15 @@ std::vector<Button> buttons(Job& job,bool overflowOnly=false) {
                 int owner{};
                 if(FAILED(entry->get_CurrentProcessId(&owner)) || DWORD(owner)!=shell) continue;
                 if(!flyout && isChevron(entry.Get())) {
-                    if(!job.chevron || job.chevron->shell!=shell) job.chevron=retain({L"",entry});
+                    if(!freshChevron) {
+                        if(auto live=retain({L"",entry})) {
+                            job.chevron=std::move(live);
+                            freshChevron=true;
+                        }
+                    }
                     continue;
                 }
+                if(chevronOnly) continue;
                 BSTR text{};
                 entry->get_CurrentName(&text);
                 if(flyout && (!text || !*text)) {
@@ -219,6 +256,8 @@ std::vector<Button> buttons(Job& job,bool overflowOnly=false) {
         };
         auto before=result.size();
         read(TreeScope_Descendants,flyout?overflow.Get():bar.Get());
+        if(!flyout && labels && !freshChevron)
+            read(TreeScope_Descendants,labels.Get(),true);
         if(flyout && bridge && result.size()==before && before==0) {
             Condition all;
             if(SUCCEEDED(automation->CreateTrueCondition(&all)) && all)
@@ -243,16 +282,18 @@ std::vector<Button> buttons(Job& job,bool overflowOnly=false) {
         },reinterpret_cast<LPARAM>(&bridges));
         auto before=result.size();
         for(HWND w:bridges) collect(w,flyout,true);
-        if(result.size()==before || (!flyout && !job.chevron)) collect(root,flyout,false);
+        if(result.size()==before || (!flyout && !freshChevron)) collect(root,flyout,false);
     };
     visit(overflowWindow(shell),true);
-#ifndef GRAPHITE_SHELL_TEST
+#ifdef GRAPHITE_SHELL_TEST
+    if(!overflowOnly) visit(testTaskbar.load(),false);
+#else
     if(!overflowOnly) visit(FindWindowW(L"Shell_TrayWnd",nullptr),false);
 #endif
     return result;
 }
-// Only an explicit context request may materialize an absent Explorer
-// button. Leave a flyout opened by the user alone. Never reveal Shell_TrayWnd.
+// Only prepare before hiding the bar or service an explicit context click.
+// Leave an already open flyout alone. Never reveal Shell_TrayWnd.
 struct FlyoutSession {
     Job& job;
     ~FlyoutSession() {job.dismissFlyout();}
@@ -262,6 +303,7 @@ struct FlyoutSession {
         HWND w=overflowWindow(shell);
         if(w && IsWindowVisible(w)) {job.expansion="already-visible";return true;}
         if(!w && job.chevron && job.chevron->shell==shell) {
+            job.expansion="stale-chevron";
             auto& link=job.chevron;
             ComPtr<IUIAutomationElement> element;
             int pid{};
@@ -269,19 +311,29 @@ struct FlyoutSession {
                element && SUCCEEDED(element->get_CurrentProcessId(&pid)) && DWORD(pid)==shell && isChevron(element.Get())) {
                 ComPtr<IUIAutomationInvokePattern> invoke;
                 ComPtr<IUIAutomationTogglePattern> toggle;
-                HRESULT hr=E_NOINTERFACE;
+                ComPtr<IUIAutomationLegacyIAccessiblePattern> legacy;
+                auto& hr=job.chevronResult;
+                hr=E_NOINTERFACE;
                 if(SUCCEEDED(element->GetCurrentPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(invoke.GetAddressOf()))) &&
                    invoke && !job.cancelled) hr=invoke->Invoke();
                 else if(SUCCEEDED(element->GetCurrentPatternAs(UIA_TogglePatternId,IID_PPV_ARGS(toggle.GetAddressOf()))) &&
                         toggle && !job.cancelled) hr=toggle->Toggle();
+                else if(SUCCEEDED(element->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId,
+                        IID_PPV_ARGS(legacy.GetAddressOf()))) && legacy && !job.cancelled) hr=legacy->DoDefaultAction();
                 if(SUCCEEDED(hr)) {
                     job.expansion="chevron";
-                    for(int i=0;i<20 && !w;++i) {Sleep(15);w=overflowWindow(shell);}
+                    // Do not race XAML by showing a half-created window.
+                    for(int i=0;i<32;++i) {
+                        Sleep(15);
+                        w=overflowWindow(shell);
+                        if(w && IsWindowVisible(w)) break;
+                    }
                     if(w) job.openedFlyout=w;
+                    else job.expansion="chevron-timeout";
                 } else job.expansion="chevron-failed";
             }
         }
-        if(!w) {if(!job.chevron) job.expansion="no-flyout";return false;}
+        if(!w) {if(!job.chevron || job.chevron->shell!=shell) job.expansion="no-flyout";return false;}
         if(job.cancelled) return false;
         if(!IsWindowVisible(w)) {
             if(!liveOwner(w,shell) || !ShowWindowAsync(w,SW_SHOWNOACTIVATE)) {
@@ -293,6 +345,30 @@ struct FlyoutSession {
         return !job.cancelled;
     }
 };
+// On a fresh Explorer session the overflow HWND may not exist yet. After
+// hiding the taskbar its accessibility tree can be empty, so cache the
+// chevron and collect the first grid while the bar is still accessible.
+std::vector<Button> prepareButtons(Job& job) {
+    auto list=buttons(job);
+    job.accessible=list.size();
+    if(job.cancelled || overflowWindow(explorerPid())) {
+        job.expansion="existing";
+        return list;
+    }
+    FlyoutSession session{job};
+    if(session.open()) {
+        for(int pass=0;pass<5 && !job.cancelled;++pass) {
+            Sleep(pass?45:25);
+            if(!IsWindowVisible(overflowWindow(explorerPid()))) continue;
+            auto grid=buttons(job,true);
+            job.expandedButtons=grid.size();
+            if(grid.empty()) continue;
+            for(auto& button:grid) list.push_back(std::move(button));
+            break;
+        }
+    }
+    return list;
+}
 // Hash the actual imagery in the worker, not the transient HICON value.
 // Reuse the texture when Explorer replaces a handle with identical pixels.
 unsigned long long fingerprint(HICON icon) {
@@ -341,10 +417,9 @@ ComPtr<IUIAutomationElement> resolve(const Item& item,bool unique) {
     if(!sameLabel(link->name,current,identity(item),unique)) return {};
     return button;
 }
-void supplement(Job& job,lookup::Processes& running) {
+void supplement(Job& job,lookup::Processes& running,const std::vector<Button>& list) {
     // The accessible tree sometimes exposes a live icon missing from the
     // notification snapshot. Keep its exact button name for the action.
-    auto list=buttons(job);
     job.accessible=list.size();
     for(const auto& button:list) {
         if(job.cancelled) break;
@@ -654,7 +729,15 @@ void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
     if(SUCCEEDED(CoInitializeEx(nullptr,COINIT_MULTITHREADED))) {
         try {
             if(job.action) job.success=activate(job);
+#ifdef GRAPHITE_SHELL_TEST
+            else if(job.preparing) {
+                job.accessible=prepareButtons(job).size();
+                job.success=true;
+            }
+#endif
             else {
+                std::vector<Button> prepared;
+                if(job.preparing) prepared=prepareButtons(job);
                 job.items=snapshot(job.com);
                 job.original=job.items.size();
                 if(!job.cancelled && (job.original==0 || job.deep)) {
@@ -663,7 +746,10 @@ void CALLBACK run(PTP_CALLBACK_INSTANCE,void* context) {
                     lookup::append(job,running,art);
                     // Resolve duplicates before counting matching UIA buttons.
                     cleanNotifications(job,explorerPid());
-                    if(!job.cancelled) supplement(job,running);
+                    if(!job.cancelled) {
+                        if(prepared.empty()) prepared=buttons(job);
+                        supplement(job,running,prepared);
+                    }
                     cleanNotifications(job,explorerPid());
                     for(auto& item:job.items) {
                         if(job.cancelled) break;

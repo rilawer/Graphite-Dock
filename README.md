@@ -1,10 +1,10 @@
 # Graphite Dock for Windows 11
 
-**0.31.13 · Windows 11 x64 · C++20**
+**0.31.14 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
-Version 0.31.13 keeps tray context clicks independent of pending Steam window requests and prefers live notification icons during refresh. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
+Version 0.31.14 prepares the Windows notification overflow before hiding the taskbar so context clicks can find icons even after a fresh Explorer start. The Windows icon list may appear briefly. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
 
 ## Taskbar replacement (experimental)
 

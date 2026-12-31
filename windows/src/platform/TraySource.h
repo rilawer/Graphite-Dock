@@ -8,7 +8,7 @@
 
 namespace tray {
 #ifdef GRAPHITE_SHELL_TEST
-inline HWND testFlyout{};
+inline std::atomic<HWND> testFlyout{},testTaskbar{};
 #endif
 inline DWORD explorerPid() {
 #ifdef GRAPHITE_SHELL_TEST
@@ -56,6 +56,8 @@ struct Job {
     Item target;
     std::shared_ptr<Endpoint> chevron;
     size_t bridges{},overflowButtons{},expandedButtons{};
+    bool preparing{};
+    HRESULT chevronResult=E_PENDING;
     const char* expansion="none";
     std::atomic<HWND> openedFlyout{};
     void dismissFlyout() {

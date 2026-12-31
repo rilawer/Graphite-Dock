@@ -219,6 +219,85 @@ void testEmptyTray() {
     tray::testFlyout=nullptr;
     DestroyWindow(root);
 }
+// Simulate Explorer before its first overflow grid exists. The only way to
+// create it is through a real UI Automation click on a localized button.
+void testMissingFlyout() {
+    static int clicks{};
+    static std::atomic<int> requests{};
+    auto instance=GetModuleHandleW(nullptr);
+    WNDCLASSW cls{};
+    cls.hInstance=instance;cls.lpszClassName=L"GraphiteTestBar";
+    cls.lpfnWndProc=[](HWND w,UINT msg,WPARAM wp,LPARAM lp)->LRESULT {
+        if(msg!=WM_COMMAND || HIWORD(wp)!=BN_CLICKED) return DefWindowProcW(w,msg,wp,lp);
+        assert(LOWORD(wp)==2 && !tray::testFlyout.load());
+        ++clicks;
+        HWND grid=CreateWindowExW(WS_EX_TOOLWINDOW,L"TopLevelWindowForOverflowXamlIsland",L"",
+            WS_POPUP,-4000,-4000,300,220,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        assert(grid && CreateWindowExW(0,L"BUTTON",L"Steam",WS_CHILD|WS_VISIBLE,
+            12,12,100,36,grid,nullptr,GetModuleHandleW(nullptr),nullptr));
+        ShowWindow(grid,SW_SHOWNOACTIVATE);
+        tray::testFlyout=grid;
+        return 0;
+    };
+    assert(RegisterClassW(&cls));
+    HWND bar=CreateWindowExW(WS_EX_TOOLWINDOW,cls.lpszClassName,L"",WS_POPUP|WS_VISIBLE,
+        -4000,-4000,420,48,nullptr,nullptr,instance,nullptr);
+    assert(bar);
+    tray::testTaskbar=bar;
+    assert(CreateWindowExW(0,L"BUTTON",L"Steam - Show hidden icons",WS_CHILD|WS_VISIBLE,
+        0,0,180,40,bar,reinterpret_cast<HMENU>(1),instance,nullptr));
+    auto run=[&](const std::shared_ptr<tray::Job>& job,HWND popup=nullptr) {
+        tray::submit(job);
+        auto end=GetTickCount64()+4800;
+        while((!job->ready || IsWindowVisible(tray::testFlyout.load())) && GetTickCount64()<end) {
+            MSG m{};
+            while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&m);
+            if(popup && requests.load() && !IsWindowVisible(popup)) ShowWindow(popup,SW_SHOWNOACTIVATE);
+            Sleep(3);
+        }
+        assert(job->ready && !IsWindowVisible(tray::testFlyout.load()));
+    };
+    auto miss=std::make_shared<tray::Job>();
+    miss->preparing=true;
+    run(miss);
+    assert(!clicks && !miss->chevron && !miss->accessible);
+    HWND arrow=CreateWindowExW(0,L"BUTTON",L"Показать скрытые значки",WS_CHILD|WS_VISIBLE,
+        180,0,220,40,bar,reinterpret_cast<HMENU>(2),instance,nullptr);
+    assert(arrow);
+    auto warm=std::make_shared<tray::Job>();
+    warm->preparing=true;
+    run(warm);
+    assert(clicks==1 && warm->chevron && warm->expandedButtons==1 && warm->accessible==1);
+    assert(std::string_view(warm->expansion)=="chevron");
+    for(int pass=0;pass<2;++pass) {
+        if(pass==0) tray::testTaskbar=nullptr; // hidden taskbar, grid was prepared
+        else {
+            tray::testTaskbar=bar;
+            SetWindowTextW(arrow,L"Show hidden icons");
+        }
+        HWND popup=CreateWindowExW(WS_EX_TOOLWINDOW,L"Chrome_WidgetWin_2",L"",WS_POPUP,
+            -4000,-4000,160,200,nullptr,nullptr,instance,nullptr);
+        assert(popup);
+        requests=0;
+        auto job=std::make_shared<tray::Job>();
+        job->target.owner=bar;job->target.id=1;job->target.pid=GetCurrentProcessId();
+        job->target.name=L"Steam — синхронизация";
+        job->point={-4000,-4000};job->context=job->action=job->allowAlias=true;
+        job->testContext=[]()->HRESULT {
+            if(!IsWindowVisible(tray::testFlyout.load())) return E_FAIL;
+            ++requests;
+            return S_OK;
+        };
+        run(job,popup);
+        assert(job->success && requests==1 && job->popup==popup && job->expandedButtons==1);
+        assert(clicks==pass+1 && job->aliasMatch && job->freshAttempt);
+        if(pass) assert(!job->accessible && std::string_view(job->expansion)=="chevron");
+        DestroyWindow(popup);
+        DestroyWindow(tray::testFlyout.exchange(nullptr));
+    }
+    tray::testTaskbar=nullptr;
+    DestroyWindow(bar);
+}
 void testSnapshot() {
     std::vector<BYTE> png{137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,16,0,0,0,16,8,6,0,0,0,31,243,255,97,0,0,0,25,73,68,65,84,120,156,99,16,170,89,245,159,18,204,48,106,192,168,1,163,6,12,23,3,0,132,242,55,31,51,34,103,249,0,0,0,0,73,69,78,68,174,66,96,130};
     auto h=tray::lookup::decodeIcon(png);
@@ -352,7 +431,7 @@ void testSteam() {
 int main() {
     testCleanup();testIconPriority();testSteam();
     testSnapshot();testStaleFrame();
-    testEvents(true);testEvents(false);testMenuTracking();testDelayedMenu();testDiscordGuid();testEmptyTray();
+    testEvents(true);testEvents(false);testMenuTracking();testDelayedMenu();testDiscordGuid();testEmptyTray();testMissingFlyout();
     RECT s{0,0,1920,1080};
     for(auto b:{RECT{0,0,1920,48},RECT{0,1032,1920,1080},RECT{0,0,48,1080},RECT{1872,0,1920,1080}}) {
         RECT work{};

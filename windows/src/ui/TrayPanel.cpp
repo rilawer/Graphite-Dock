@@ -45,6 +45,8 @@ void diagnose(const Job& job,bool initial) try {
         <<" original="<<job.original<<" registry="<<job.registry<<" keys="<<job.keys
         <<" matches="<<job.matches<<" probes="<<job.probes<<" accessible="<<job.accessible
         <<" filtered="<<job.filtered<<" merged="<<job.merged<<" total="<<job.items.size()<<" success="<<job.success;
+    if(job.preparing) line<<" chevron="<<bool(job.chevron)<<" bootstrap="<<job.expansion
+        <<" expanded_buttons="<<job.expandedButtons<<" chevron_hr=0x"<<std::hex<<static_cast<unsigned long>(job.chevronResult);
     if(previous==line.str()) return;
     std::filesystem::create_directories(logs);
     std::ofstream out(logs/L"runtime-windows.log",std::ios::app);
@@ -637,7 +639,8 @@ struct Panel {
                    <<" hidden_deferred="<<completed->deferredHidden
                    <<" buttons="<<completed->accessible<<" bridges="<<completed->bridges
                    <<" overflow="<<completed->overflowButtons<<" expand="<<completed->expansion
-                   <<" expanded_buttons="<<completed->expandedButtons<<" uia=0x"<<std::hex<<static_cast<unsigned long>(completed->menuResult);
+                   <<" expanded_buttons="<<completed->expandedButtons<<" chevron="<<bool(completed->chevron)
+                   <<" chevron_hr=0x"<<std::hex<<static_cast<unsigned long>(completed->chevronResult)<<" uia=0x"<<std::hex<<static_cast<unsigned long>(completed->menuResult);
             }
             out<<"\n";
         } catch(...) {}
@@ -1014,7 +1017,7 @@ void prepare(const wchar_t* directory) {
     logs=std::filesystem::path(directory)/L"diagnostics";
     previous.clear();
     warm=std::make_shared<Job>();
-    warm->deep=true;
+    warm->deep=true;warm->preparing=true;
     submit(warm);
 }
 bool prepared() {return warm && warm->ready;}
