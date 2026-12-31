@@ -689,11 +689,16 @@ bool D2DRenderer::Draw(HDC destinationDc,
     const int baseTop = std::clamp(baseTopInset + topPadding, 0,
                                    std::max(0, baseViewportHeight - 2));
     const bool topDock = edge == DockEdge::Top;
-    const int top = std::clamp(topDock ? baseTop : animationHeadroom + baseTop,
+    int top = std::clamp(topDock ? baseTop : animationHeadroom + baseTop,
                                0, std::max(0, height - 2));
-    const int bottom = topDock
+    int bottom = topDock
         ? std::clamp(baseTop + baseViewportHeight - baseBottomInset - bottomPadding, top + 1, height)
         : std::clamp(height - baseBottomInset - bottomPadding, top + 1, height);
+    const bool fit=!topDock && m_fitHeight>0 && m_fitHeight+m_fitInset<=height;
+    if(fit) {
+        bottom=height-m_fitInset;
+        top=bottom-m_fitHeight;
+    }
     const float dockWidth = static_cast<float>(std::min(panelWidth, width - panelLeft));
     const float dockHeight = static_cast<float>(std::max(1, bottom - top));
     const float topRadius = static_cast<float>(theme.topRoundness) * dpiScale;
@@ -728,6 +733,9 @@ bool D2DRenderer::Draw(HDC destinationDc,
     }
 
     const int iconCenterY = top + static_cast<int>(dockHeight * 0.5f);
+    // Keep slot centres and available hit areas stable. Constrain glyphs,
+    // bounce and hover to the row beneath the shell panel.
+    const int fitSize=std::max(1,m_fitHeight*3/4);
     if (sectionDividerGap > 0 && m_layout.dividerAlpha > 0.f) {
         const float dividerX = static_cast<float>(panelLeft + lineWidth * 2 + horizontalPadding +
             safePinnedCount * (iconSize + itemGap) - itemGap / 2 + sectionDividerGap / 2) + m_layout.dividerOffset;
@@ -746,17 +754,19 @@ bool D2DRenderer::Draw(HDC destinationDc,
         const DockRenderItem& item = items[i];
         const float opacity = std::clamp(item.opacity, 0.0f, 1.0f);
         const float visualScale = std::clamp(item.zoom * item.pressScale, 0.80f, 2.00f);
-        const int scaledIconSize = std::max(1, static_cast<int>(std::lround(iconSize * visualScale)));
+        const int scaledIconSize = fit ? std::min(iconSize,fitSize) :
+            std::max(1, static_cast<int>(std::lround(iconSize * visualScale)));
         const int centerX = panelLeft + lineWidth * 2 + horizontalPadding +
             static_cast<int>(i) * (iconSize + itemGap) + iconSize / 2 +
             (static_cast<int>(i) >= safePinnedCount ? sectionDividerGap : 0) +
             static_cast<int>(std::lround(item.xOffset));
         const int iconX = centerX - scaledIconSize / 2;
-        const int animationDisplacement = static_cast<int>(std::lround((scaledIconSize - iconSize) * 0.55f)) +
+        const int animationDisplacement = fit ? 0 : static_cast<int>(std::lround((scaledIconSize - iconSize) * 0.55f)) +
             static_cast<int>(std::lround(item.bounceOffset * iconSize));
         const int iconY = iconCenterY - scaledIconSize / 2 + (topDock ? animationDisplacement : -animationDisplacement);
         if (item.hitRect) {
-            *item.hitRect = RECT{ iconX - 3, iconY - 3, iconX + scaledIconSize + 3, iconY + scaledIconSize + 3 };
+            if(fit) *item.hitRect=RECT{centerX-iconSize/2,top,centerX+(iconSize+1)/2,bottom};
+            else *item.hitRect = RECT{ iconX - 3, iconY - 3, iconX + scaledIconSize + 3, iconY + scaledIconSize + 3 };
         }
 
         // Apply a tiny non-uniform transform around the icon center. It affects

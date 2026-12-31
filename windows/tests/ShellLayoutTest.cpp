@@ -85,6 +85,11 @@ void checkShellPanels(RECT screen) {
     assert(classify(L"",L"#32768",true,false)==Kind::None);
     assert(classify(L"Other.exe",L"#32768",false,true)==Kind::None);
     assert(classify(L"Other.exe",core,false,false)==Kind::None);
+    assert(classify(L"ShellHost.exe",L"#32768",false,true)==Kind::QuickLink);
+    assert(classify(L"ShellHost.exe",L"#32768",false,false)==Kind::None);
+    assert(classify(L"ShellHost.exe",L"Microsoft.UI.Content.PopupWindowSiteBridge",false,false)==Kind::Controls);
+    assert(classify(L"Other.exe",L"Microsoft.UI.Content.PopupWindowSiteBridge",false,true)==Kind::None);
+    assert(classify(L"StartMenuExperienceHost.exe",L"NewStartRoot",false,false)==Kind::Start);
     assert(classify(L"ShellHost.exe",L"TopLevelWindowForOverflowXamlIsland",false,false)==Kind::None);
     // Exercise actual positioning on an owned popup. No user windows moved.
     auto window=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
@@ -104,6 +109,25 @@ void checkShellPanels(RECT screen) {
     layout.bar={screen.right-340,screen.bottom-140,screen.right-10,screen.bottom-80};
     assert(adjust(window,pid,Kind::Controls,layout));
     assert(GetWindowRect(window,&r) && r.bottom==layout.bar.top-10);
+    // Model a shell host that snaps back after its opening animation.
+    Controller c;
+    auto& p=c.panels.front();
+    p={window,pid,Kind::QuickLink,1000};
+    c.expected=Kind::QuickLink;
+    c.scanUntil=2000;
+    c.settle(p,1000,layout);
+    assert(c.tracking() && c.blocksHover() && !c.scanUntil && !p.moves);
+    c.settle(p,1180,layout);
+    assert(SetWindowPos(window,nullptr,screen.right-330,screen.bottom-490,0,0,
+                        SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER));
+    const auto fit=c.fit(screen,layout.dock,{},96,1300);
+    assert(fit.height && placement::fitted(box(screen),box(layout.dock),fit).top>=screen.bottom-35);
+    c.settle(p,1450,layout);
+    assert(p.moves==1 && GetWindowRect(window,&r) && r.bottom==layout.bar.top-10);
+    assert(c.fit(screen,layout.dock,{},96,1500)==placement::Fit{});
+    assert(GetForegroundWindow()==fg);
+    c.forget(window);
+    assert(!c.tracking() && !c.blocksHover());
     ShowWindow(window,SW_HIDE);
     assert(!adjust(window,pid,Kind::Search,layout));
     DestroyWindow(window);

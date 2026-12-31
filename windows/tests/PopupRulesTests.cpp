@@ -46,10 +46,31 @@ int main() {
     static_assert(placement::same(lifted,placement::shell(desktop,lifted,dock,Side::Above,bar,10)));
     constexpr auto quick=placement::shell({0,0,1280,720},{120,42,464,597},{148,564,572,630},Side::Above,{},10);
     static_assert(quick.top==0 && quick.bottom==555 && quick.left==120);
-    static_assert(placement::shell(desktop,{1500,650,1900,1060},dock,Side::Above,bar,10).bottom==1006);
+    static_assert(placement::shell(desktop,{1500,650,1900,1060},dock,Side::Above,bar,10).bottom==975);
     static_assert(placement::same(desktop,placement::shell(desktop,desktop,dock,Side::Above,bar,10)));
     constexpr Rect sideMenu{70,700,460,1030};
-    static_assert(placement::same(sideMenu,placement::shell(desktop,sideMenu,dock,Side::Above,bar,10)));
+    static_assert(placement::shell(desktop,sideMenu,dock,Side::Above,bar,10).bottom==975);
+    static_assert(placement::same(sideMenu,placement::shell(desktop,sideMenu,{-800,900,-20,1020},Side::Above,{},10)));
+    // A tall Win+X on the reported layout must remain on-screen. Check both
+    // a successful move and the case where the shell restores the old bounds.
+    constexpr Rect capture{0,0,873,644},original{88,565,560,618},winx{43,32,386,586};
+    constexpr auto moved=placement::shell(capture,winx,original,Side::Above,{},10);
+    static_assert(moved.left==43 && moved.top==1 && moved.bottom==555);
+    static_assert(placement::belowPanels(capture,original,moved,{},96)==placement::Fit{});
+    constexpr auto compact=placement::belowPanels(capture,original,winx,{},96);
+    constexpr auto presented=placement::fitted(capture,original,compact);
+    static_assert(presented.top==591 && presented.bottom==641 && presented.left==original.left);
+    static_assert(!placement::touches(presented,winx,5));
+    static_assert(placement::same(placement::fitted(capture,original,{}),original));
+    static_assert(placement::belowPanels(capture,original,{},bar,96)==placement::Fit{});
+    constexpr Rect pinned{0,30,820,1080};
+    constexpr auto shifted=placement::belowPanels(desktop,dock,pinned,bar,96);
+    static_assert(shifted.shift==125 && shifted.height==0);
+    static_assert(!placement::touches(placement::fitted(desktop,dock,shifted),pinned,5));
+    static_assert(placement::belowPanels(desktop,dock,pinned,{1300,960,1920,1080},96)==placement::Fit{});
+    // A visible native taskbar reduces the usable height for fallback.
+    static_assert(placement::fitted(screen,dock,placement::belowPanels(screen,dock,
+        {500,130,1300,998},{},96)).bottom==1037);
     constexpr Rect icon{1630,950,1670,990},native{1440,640,1650,942};
     static_assert(placement::same(native,placement::tray(desktop,native,icon,8)));
     constexpr auto corrected=placement::tray(desktop,{1440,680,1650,982},icon,8);
@@ -57,6 +78,13 @@ int main() {
     static_assert(placement::same(corrected,placement::tray(desktop,corrected,icon,8)));
     for(int dpi:{96,120,144,168,192,240}) for(int offset:{-1920,0,1920}) {
         const int gap=10*dpi/96;
+        const Rect normal{offset+300,960-dpi,offset+800,960-dpi/4};
+        const Rect fixed{offset+170,30,offset+530,960-dpi/2};
+        const Rect area{offset,-120,offset+1920,960};
+        const auto fit=placement::belowPanels(area,normal,fixed,{},dpi);
+        const auto row=placement::fitted(area,normal,fit);
+        assert(fit.height>0 && row.bottom<area.bottom && row.top>=fixed.bottom+5*dpi/96);
+        assert(placement::belowPanels(area,normal,fixed,{},dpi)==fit);
         const Rect display{offset,-120,offset+1920,960};
         const Rect menus[]={{offset+850,400,offset+1150,940},{offset+850,-110,offset+1150,430},
                             {offset+10,100,offset+310,640},{offset+1610,100,offset+1910,640}};

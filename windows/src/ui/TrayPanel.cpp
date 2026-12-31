@@ -500,7 +500,13 @@ struct Panel {
                 fallback();
             return;
         }
-        if(key<=sound) {systemClick(key,right);return;}
+        if(key<=sound) {
+            clearHover();
+            if(!right && (key==calendar || key==sound || key==network))
+                PostMessageW(dock,requestFlyout,0,0);
+            systemClick(key,right);
+            return;
+        }
         if(key==expand) {
             animate(!open);
             if(open) {refreshAt=0;SetTimer(window,leaveTimer,50,nullptr);}

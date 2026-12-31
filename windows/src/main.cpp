@@ -484,6 +484,15 @@ static fs::path ConfigFile(const wchar_t* name) {
 
 static bool g_taskbarHidden=false;
 static shellpanels::Controller g_shellPanels;
+static placement::Fit g_menuFit{};
+static RECT DockFitArea() {
+    return g_taskbarHidden ? g_dockMonitorInfo.rcMonitor : g_dockMonitorInfo.rcWork;
+}
+static RECT PresentedDockRect() {
+    auto r=placement::fitted(shellpanels::box(DockFitArea()),
+                             shellpanels::box(g_dockVisualRect),g_menuFit);
+    return {r.left,r.top,r.right,r.bottom};
+}
 static shellpanels::Layout ShellPanelLayout() {
     const auto side=g_behavior.edge==DockEdge::Top?popup::Side::Below:
         g_behavior.edge==DockEdge::Left?popup::Side::Right:
@@ -492,8 +501,17 @@ static shellpanels::Layout ShellPanelLayout() {
 }
 static void ReportShellPanels() noexcept {
     const auto now=GetTickCount64();
+    if(g_shellPanels.missed) {
+        g_shellPanels.missed=false;
+        try {
+            std::ofstream out(g_configRoot/L"diagnostics"/L"runtime-windows.log",std::ios::app);
+            const auto request=g_shellPanels.expected;
+            out<<"shell_panel=unmatched requested="<<(request==shellpanels::Kind::QuickLink?"winx":
+                request==shellpanels::Kind::Start?"start":"controls")<<"\n";
+        } catch(...) {}
+    }
     for(auto& panel:g_shellPanels.panels) {
-        if(!panel.window || panel.reported || now-panel.since<400) continue;
+        if(!panel.window || panel.reported || now-panel.since<620) continue;
         panel.reported=true;
         RECT rect{};
         if(!shellpanels::visible(panel.window,panel.pid) || !GetWindowRect(panel.window,&rect)) continue;
@@ -504,7 +522,9 @@ static void ReportShellPanels() noexcept {
             out<<"shell_panel="<<(kind==shellpanels::Kind::Start?"start":kind==shellpanels::Kind::Search?"search":
                 kind==shellpanels::Kind::QuickLink?"winx":"controls")
                <<" eligible="<<panel.recognized<<" move_requests="<<panel.moves
-               <<" overlap_dock="<<placement::touches(shellpanels::box(rect),shellpanels::box(layout.dock),0)
+               <<" error="<<panel.error<<" bottom="<<rect.bottom<<" dock_top="<<PresentedDockRect().top
+               <<" fit_height="<<g_menuFit.height<<" shift="<<g_menuFit.shift
+               <<" overlap_dock="<<placement::touches(shellpanels::box(rect),shellpanels::box(PresentedDockRect()),0)
                <<" overlap_tray="<<placement::touches(shellpanels::box(rect),shellpanels::box(layout.bar),0)<<"\n";
         } catch(...) {}
     }
@@ -535,7 +555,8 @@ static void RefreshTaskbarLayout() {
     const bool now=taskbar::hidden();
     if(now!=g_taskbarHidden) {
         g_taskbarHidden=now;
-        if(!now) g_shellPanels.reset(g_hwnd);
+        g_shellPanels.reset(g_hwnd);
+        g_menuFit={};
         LayoutWindow();
         DrawDock();
     }
@@ -1370,6 +1391,7 @@ static void SendWindowsStartKey() {
     inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
     const UINT inputCount = static_cast<UINT>(ARRAYSIZE(inputs));
     if (SendInput(inputCount, inputs, sizeof(INPUT)) == inputCount) {
+        g_shellPanels.request(g_hwnd,shellpanels::Kind::Start);
         g_startMenuRequested = true;
         g_startMenuRequestedAt = GetTickCount64();
         g_lastStartMenuProbeAt = 0;
@@ -1394,8 +1416,8 @@ static void SendWindowsShortcut(WORD key, bool control = false) {
     inputs[count++] = keyInput(key, true);
     if (control) inputs[count++] = keyInput(VK_CONTROL, true);
     inputs[count++] = keyInput(VK_LWIN, true);
-    if(SendInput(count, inputs, sizeof(INPUT))==count && key=='X' && g_taskbarHidden)
-        g_shellPanels.quickUntil=GetTickCount64()+1000;
+    if(SendInput(count, inputs, sizeof(INPUT))==count && key=='X')
+        g_shellPanels.request(g_hwnd,shellpanels::Kind::QuickLink);
 }
 
 static bool SaveAllItems() {
@@ -2167,7 +2189,7 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
     // a thumbnail popup over them; close any preview that was already visible.
     if (g_dockContextMenuOpen || (g_settingsHwnd && IsWindowVisible(g_settingsHwnd) && !IsIconic(g_settingsHwnd)) ||
         g_trayDockManuallyHidden || g_dragging || g_dragItemId || g_pressedIndex>=0 ||
-        g_dockVisibilityTargetProgress>.5f || IsStartMenuExperienceVisible()) {
+        g_dockVisibilityTargetProgress>.5f || g_shellPanels.blocksHover() || IsStartMenuExperienceVisible()) {
         HideWindowPreview();
         g_hoveredPreviewItemId=0;
         g_hoverStartedAt=0;
@@ -2293,6 +2315,7 @@ static void UpdateWindowPreviewTracking(HWND dockWindow) {
 }
 
 static void EnsureWindowPreviewTimer(HWND hwnd) {
+    if(g_shellPanels.blocksHover()) return;
     if (g_dockContextMenuOpen || (g_settingsHwnd && IsWindowVisible(g_settingsHwnd) && !IsIconic(g_settingsHwnd))) return;
     if (!g_windowPreviewTimerActive) {
         if (SetTimer(hwnd, kWindowPreviewTimerId, 60, nullptr) != 0) {
@@ -2707,12 +2730,13 @@ static void CALLBACK OnWindowEvent(HWINEVENTHOOK, DWORD event, HWND window,
         if (event != EVENT_OBJECT_DESTROY && GetAncestor(window, GA_ROOT) != window) return;
     }
     // Handle every menu event before the slower, coalesced window scan.
-    if(g_taskbarHidden && !g_trayDockManuallyHidden) {
+    if(!g_trayDockManuallyHidden) {
         if(event==EVENT_OBJECT_DESTROY || event==EVENT_OBJECT_HIDE || event==EVENT_OBJECT_CLOAKED)
             g_shellPanels.forget(window);
         else if(event==EVENT_OBJECT_SHOW || event==EVENT_SYSTEM_MENUPOPUPSTART ||
                 event==EVENT_OBJECT_UNCLOAKED || event==EVENT_SYSTEM_FOREGROUND) {
-            if(!tray::popupShown(window)) g_shellPanels.notice(g_hwnd,window,ShellPanelLayout());
+            if(!g_taskbarHidden || !tray::popupShown(window))
+                g_shellPanels.notice(g_hwnd,window,ShellPanelLayout(),event==EVENT_SYSTEM_FOREGROUND);
         }
     }
     if(g_scanGate.queued || event==EVENT_SYSTEM_MENUPOPUPSTART ||
@@ -4335,6 +4359,7 @@ static void DrawDock() {
     }
     g_renderer.SetStyle(g_style);
     g_renderer.SetLayout(layout, g_behavior.glassEnabled);
+    g_renderer.SetMenuFit(g_menuFit.height,g_menuFit.inset);
     const RECT viewport{ 0, 0, width, height };
     const bool rendered = g_renderer.Draw(
         g_backBuffer.memoryDc,
@@ -4384,11 +4409,15 @@ static RECT InterpolateDockRect(const RECT& visible, const RECT& hidden, float p
 
 static void MoveDockWindowToProgress() {
     if (!g_hwnd) return;
-    const RECT target = InterpolateDockRect(g_dockVisibleWindowRect,
+    RECT target = InterpolateDockRect(g_dockVisibleWindowRect,
                                             g_dockHiddenWindowRect,
                                             g_dockVisibilityProgress);
+    if(g_menuFit.height || g_menuFit.shift) {
+        const int drop=g_menuFit.height ? DockFitArea().bottom-g_dockVisibleWindowRect.bottom : 0;
+        OffsetRect(&target,g_menuFit.shift,drop);
+    }
     // A work-area broadcast must not promote the dock over its own picker.
-    const UINT preserveOrder=g_previewHwnd ? SWP_NOZORDER : 0;
+    const UINT preserveOrder=(g_previewHwnd || g_shellPanels.tracking()) ? SWP_NOZORDER : 0;
     SetWindowPos(g_hwnd, HWND_TOPMOST, target.left, target.top,
                  target.right - target.left, target.bottom - target.top,
                  SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW | preserveOrder);
@@ -4396,6 +4425,7 @@ static void MoveDockWindowToProgress() {
 
 static void LayoutWindow() {
     if (!g_hwnd) return;
+    if(g_behavior.edge!=DockEdge::Bottom) g_menuFit={};
 
     const int count = static_cast<int>(g_items.size());
     const int iconSize = CurrentIconSizePx();
@@ -4599,7 +4629,7 @@ static bool IsPointerInDockHysteresisZone(const POINT& point) {
 static bool IsPointerOverVisibleDockSurface(const POINT& point) {
     // Do not treat the old dock position as interactive after it has slid away.
     if (g_dockVisibilityProgress >= 0.98f || !g_hwnd) return false;
-    if (PointInRect(g_dockVisualRect, point)) return true;
+    if (PointInRect(PresentedDockRect(), point)) return true;
     // Enlarged/bouncing glyphs can extend beyond the visible dock background.
     // While the dock is on-screen, include their current hit rectangles too.
     RECT windowRect{};
@@ -4614,7 +4644,7 @@ static bool IsPointerOverVisibleDockSurface(const POINT& point) {
 }
 
 static void UpdateDockHoverStateFromPhysicalCursor(HWND hwnd) {
-    const bool blocked = g_dragging || g_dragItemId != 0 || g_dockVisibilityAnimating ||
+    const bool blocked = g_shellPanels.blocksHover() || g_dragging || g_dragItemId != 0 || g_dockVisibilityAnimating ||
         g_dockVisibilityProgress > 0.001f || g_dockVisibilityTargetProgress > 0.001f ||
         g_dockContextMenuOpen || (g_settingsHwnd && IsWindowVisible(g_settingsHwnd) && !IsIconic(g_settingsHwnd));
     if (blocked || !hwnd || !IsWindow(hwnd)) {
@@ -4786,22 +4816,44 @@ static void UpdateDockVisibilityAnimation(HWND hwnd) {
     }
 }
 
+static void UpdateMenuFit() {
+    if(g_dragging || g_pressedIndex>=0 || g_trayDockManuallyHidden) return;
+    if(g_shellPanels.blocksHover()) {
+        if(g_windowPreviewTimerActive || g_previewHwnd) UpdateWindowPreviewTracking(g_hwnd);
+        if(g_mouseInside || g_mouseX) UpdateDockHoverStateFromPhysicalCursor(g_hwnd);
+    }
+    placement::Fit next{};
+    if(g_behavior.edge==DockEdge::Bottom && !g_dockContextMenuOpen && g_shellPanels.tracking()) {
+        RECT normal=g_dockVisualRect;
+        // The layout HWND includes transparent end padding. Test the actual
+        // width of the dock rather than treating those margins as icons.
+        const int trim=CurrentIconVisualBleed()+ScalePx(10.f);
+        InflateRect(&normal,-trim,0);
+        next=g_shellPanels.fit(DockFitArea(),normal,tray::visibleBar(),
+                               GetDpiForWindow(g_hwnd),GetTickCount64());
+    }
+    if(next==g_menuFit) return;
+    g_menuFit=next;
+    g_mouseInside=false;g_mouseX=0;
+    HideDockLabel(true);
+    MoveDockWindowToProgress();
+    DrawDock();
+}
 static void UpdateDockBehavior(HWND hwnd) {
     const ULONGLONG now = GetTickCount64();
     if (g_trayDockManuallyHidden) return;
 
-    if(g_taskbarHidden) {
-        const bool panelOpen=g_shellPanels.active(hwnd,ShellPanelLayout());
-        const bool full=tray::isFullscreen();
-        tray::tick(full,g_dockContextMenuOpen || panelOpen);
-        if(panelOpen && !full) {
-            g_overlapHideCandidateAt=0;
-            g_lastDockPointerAt=now;
-            SetDockVisibilityTarget(false,hwnd);
-            return;
-        }
-        if(full && !g_dragging) {SetDockVisibilityTarget(true,hwnd);return;}
+    const bool panelOpen=g_shellPanels.active(hwnd,ShellPanelLayout());
+    UpdateMenuFit();
+    const bool full=(g_taskbarHidden || panelOpen) && tray::isFullscreen();
+    if(g_taskbarHidden) tray::tick(full,g_dockContextMenuOpen || panelOpen);
+    if(panelOpen && !full) {
+        g_overlapHideCandidateAt=0;
+        g_lastDockPointerAt=now;
+        SetDockVisibilityTarget(false,hwnd);
+        return;
     }
+    if(g_taskbarHidden && full && !g_dragging) {SetDockVisibilityTarget(true,hwnd);return;}
     // Do not move the dock while one of its own menus/settings is being used.
     if (g_dockContextMenuOpen || (g_settingsHwnd && IsWindowVisible(g_settingsHwnd) && !IsIconic(g_settingsHwnd))) {
         g_mouseInside = false;
@@ -5916,6 +5968,8 @@ static void SetDockVisibleFromTray(HWND hwnd, bool visible) {
         tray::cancelPreparation();
         taskbar::reveal(true);
         RefreshTaskbarLayout();
+        g_shellPanels.reset(hwnd);
+        g_menuFit={};
         g_trayDockManuallyHidden = true;
         g_glass.hide();
         HideWindowPreview();
@@ -6030,6 +6084,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         return 0;
     case tray::requestSettings:
         ShowSettingsCenter(hwnd);
+        return 0;
+    case tray::requestFlyout:
+        if(g_taskbarHidden) g_shellPanels.request(hwnd,shellpanels::Kind::Controls);
         return 0;
     case tray::requestNative:
         if(taskbar::hidden()) ToggleNativeTray();
@@ -6158,8 +6215,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
                 g_lastAnimationCounter.QuadPart = 0;
             }
         } else if (wParam == shellpanels::Controller::timer) {
-            if(g_taskbarHidden && !g_trayDockManuallyHidden) {
+            if(!g_trayDockManuallyHidden) {
                 g_shellPanels.tick(hwnd,ShellPanelLayout());
+                UpdateMenuFit();
                 ReportShellPanels();
             }
             else g_shellPanels.reset(hwnd);
@@ -6476,8 +6534,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
     case WM_SETTINGCHANGE:
         // Explorer and our taskbar guard can broadcast SPI_SETWORKAREA
         // repeatedly. Relayout the dock without destroying a live picker.
-        if(message==WM_DISPLAYCHANGE) HideWindowPreview();
+        if(message==WM_DISPLAYCHANGE) {HideWindowPreview();g_menuFit={};}
         LayoutWindow();
+        if(message==WM_DISPLAYCHANGE) g_shellPanels.relayout(hwnd,ShellPanelLayout());
         if(g_taskbarHidden && (message==WM_DISPLAYCHANGE || wParam==SPI_SETWORKAREA))
             taskbar::recheck();
         DrawDock();
@@ -6488,7 +6547,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM l
         g_dpiScale = static_cast<float>(HIWORD(wParam)) / 96.0f;
         if (g_dpiScale < 0.75f) g_dpiScale = 0.75f;
         if (g_dpiScale > 3.0f) g_dpiScale = 3.0f;
+        g_menuFit={};
         LayoutWindow();
+        g_shellPanels.relayout(hwnd,ShellPanelLayout());
         DrawDock();
         return 0;
 

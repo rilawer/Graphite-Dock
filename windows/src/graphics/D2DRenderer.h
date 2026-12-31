@@ -57,6 +57,7 @@ public:
 
     void SetStyle(const style::Style& s) { m_style=s; }
     void SetLayout(motion::Layout value, bool glass) noexcept { m_layout = value; m_glass = glass; }
+    void SetMenuFit(int height,int inset) noexcept {m_fitHeight=height;m_fitInset=inset;}
     RECT PanelBounds() const noexcept { return m_bounds; }
     HRESULT Initialize();
     void Shutdown() noexcept;
@@ -80,6 +81,7 @@ private:
     void PaintMarker(float x,float y,float scale,float alpha,ThemeColor color,bool vertical,UINT count);
     bool m_glass{};
     RECT m_bounds{};
+    int m_fitHeight{},m_fitInset{};
     void PaintPanelShadow(const D2D1_RECT_F& rect, float radius, float dpi, float opacity);
     void PaintIconShadow(int x, int y, int size, float extent, float opacity, float lift);
 

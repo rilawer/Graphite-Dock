@@ -30,12 +30,52 @@ constexpr Rect clear(Rect screen,Rect r,Rect obstacle,Side side,int gap) {
 constexpr Rect shell(Rect screen,Rect r,Rect dock,Side inward,Rect bar,int gap) {
     if(empty(screen) || empty(r) || r.right-r.left>screen.right-screen.left ||
        r.bottom-r.top>screen.bottom-screen.top || same(r,screen)) return r;
+    // Bottom shell flyouts share one baseline, including the calendar at
+    // the opposite end of the monitor. Never extend onto another display.
+    if(inward==Side::Above && touches(screen,dock,0)) {
+        dock.left=screen.left;
+        dock.right=screen.right;
+    }
     auto target=clear(screen,r,dock,inward,gap);
     target=clear(screen,target,bar,Side::Above,gap);
     // A tall menu shifted above the tray may now touch a side dock.
     if(inward==Side::Left || inward==Side::Right)
         target=clear(screen,target,dock,inward,gap);
     return target;
+}
+
+// Presentation-only fallback for bottom docks. Always measure against the
+// original slot, so a successful fit cannot cancel itself on the next tick.
+struct Fit {
+    int height{},inset{},shift{};
+    constexpr bool operator==(const Fit&) const = default;
+};
+constexpr Rect fitted(Rect screen,Rect normal,Fit fit) {
+    if(fit.height) {
+        normal.bottom=screen.bottom-fit.inset;
+        normal.top=normal.bottom-fit.height;
+    }
+    normal.left+=fit.shift;normal.right+=fit.shift;
+    return normal;
+}
+constexpr Fit belowPanels(Rect screen,Rect normal,Rect occupied,Rect trayBar,int dpi) {
+    if(empty(screen) || empty(normal) || empty(occupied) || dpi<=0) return {};
+    auto px=[dpi](int dip){return (dip*dpi+48)/96;};
+    if(!touches(normal,occupied,px(3))) return {};
+    const int free=screen.bottom-occupied.bottom;
+    const int inset=px(3),gap=px(5);
+    int h=std::min(normal.bottom-normal.top,free-inset-gap);
+    if(h>=px(27) && !touches(fitted(screen,normal,{h,inset,0}),trayBar,gap))
+        return {h,inset,0};
+    // Menu reaches the bottom edge. Prefer a full-size adjacent position
+    // over squeezing the icons below a usable size. Never cover the tray.
+    int best=0;
+    for(int dx:{occupied.left-gap-normal.right,occupied.right+gap-normal.left}) {
+        auto r=at(normal,normal.left+dx,normal.top);
+        if(r.left<screen.left+gap || r.right>screen.right-gap || touches(r,trayBar,gap)) continue;
+        if(!best || (dx<0?-dx:dx)<(best<0?-best:best)) best=dx;
+    }
+    return {0,0,best};
 }
 
 // App menus are already anchored by their owner on many systems. Preserve
