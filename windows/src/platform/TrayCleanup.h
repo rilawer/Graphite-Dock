@@ -8,9 +8,9 @@ inline bool shellItem(const Item& item,DWORD shell) {
            explorerLabel(item.image);
 }
 inline bool sameNotification(const Item& a,const Item& b,DWORD shell) {
-    if(a.guid!=GUID_NULL && a.guid==b.guid) return true;
+    if(a.guid!=GUID{} && a.guid==b.guid) return true;
     if(a.owner && a.owner==b.owner && a.pid==b.pid && a.id==b.id &&
-       (a.guid==GUID_NULL || b.guid==GUID_NULL) && !a.guidHost && !b.guidHost) return true;
+       (a.guid==GUID{} || b.guid==GUID{}) && !a.guidHost && !b.guidHost) return true;
     // Windows exposes the single USB flyout through both a registered icon
     // and a localized accessibility button. Do not combine third-party tools.
     return shellItem(a,shell) && shellItem(b,shell) &&

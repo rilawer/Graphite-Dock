@@ -68,6 +68,17 @@ struct Panel {
     std::vector<Item> items;
     std::vector<Cell> cells;
     std::shared_ptr<Job> scan,action;
+    // A name alone is not proof of a restart. Ignore short-lived UIA echoes
+    // of an exited owner, but accept a live registration immediately.
+    std::map<std::wstring,ULONGLONG> exited;
+    bool stale(const Item& item,ULONGLONG now) {
+        if(expired(item)) {
+            if(!item.name.empty() && item.pid!=explorerPid()) exited[item.name]=now+5000;
+            return true;
+        }
+        if(item.pid) exited.erase(item.name);
+        return !item.pid && item.supplemental && exited.contains(item.name);
+    }
     std::shared_ptr<Endpoint> chevron;
     ULONGLONG refreshAt{},deadline{};
     int hot=none,down=none,page{},dpi=96;
@@ -679,7 +690,9 @@ struct Panel {
         if(status!=old) InvalidateRect(window,nullptr,FALSE);
         // Hover alone must not indefinitely retain an exited application's icon.
         const bool idle=down==none && pending<0 && !action && !menuActive && !dragging && !followingMenu();
-        if(idle && std::erase_if(items,expired)) {
+        std::erase_if(exited,[now](const auto& pair){return pair.second<=now;});
+        const auto gone=[&](const Item& item){return stale(item,now);};
+        if(idle && std::erase_if(items,gone)) {
             painter.images.clear();
             arrange();resetLayout();
             refreshAt=0;
@@ -691,7 +704,7 @@ struct Panel {
                 if(scan->chevron) chevron=scan->chevron;
                 auto oldItems=std::move(items);
                 items=std::move(scan->items);
-                std::erase_if(items,expired);
+                std::erase_if(items,gone);
                 injectSelf();arrange();
                 bool changed=items.size()!=oldItems.size();
                 for(int i=0;i<size();++i) {
@@ -737,7 +750,7 @@ struct Panel {
         if(action) {action->cancelled=true;action->dismissFlyout();}
         chevron.reset();
         action.reset();scan.reset();
-        items.clear();cells.clear();
+        items.clear();cells.clear();exited.clear();
         devices.reset();painter={};buffer.reset();deviceAt=0;visible=0;dragging=false;
         concealed=false;keepUntil=0;transition=0;visibility=1;
         previousHot=none;fade=hoverStart=0;highlight=1;progress=0;closing=false;
@@ -876,7 +889,7 @@ bool checkFrames() {
     auto countBefore=p.size();
     Item ghost;
     ghost.owner=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
-    ghost.pid=GetCurrentProcessId();
+    ghost.pid=GetCurrentProcessId();ghost.name=L"Closed tray app";
     if(!ghost.owner || expired(ghost)) return false;
     p.items.push_back(ghost);
     p.down=p.hot=countBefore;
@@ -886,6 +899,11 @@ bool checkFrames() {
     p.down=none;
     p.update();
     if(p.size()!=countBefore || p.hot!=none) return false;
+    Item echo;
+    echo.name=ghost.name;echo.supplemental=true;
+    if(!p.stale(echo,GetTickCount64())) return false;
+    echo.pid=0xffff0010u;
+    if(p.stale(echo,GetTickCount64()) || p.exited.contains(ghost.name)) return false;
     p.injectSelf();p.injectSelf();p.arrange();
     if(std::count_if(p.items.begin(),p.items.end(),[](const Item& item){return item.self;})!=1) return false;
     int fallback=0;
