@@ -20,9 +20,10 @@ int main() {
         assert(next(page,-1)==order[(row+pageCount-1)%pageCount]);
         for(float scale:{.5f,.65f,.75f,1.f,1.25f,1.5f,1.75f,2.f}) {
             auto px=[scale](int i){return std::lround(scale*i);};
-            assert(px(navY(row)+40)<=px(row==pageCount-1?610:navY(row+1)));
+            assert(px(navY(row)+navHeight)<=px(row==pageCount-1?610:navY(row+1)));
         }
     }
+    assert(next(2,1)==11 && next(11,1)==3);
     assert(bodyX(250)==272 && bodyX(834)==908);
     assert(bodyY(460)+36<595 && appearanceY(115)>225);
     assert(appearanceY(460)+36<595 && appearanceY(461)==appearanceY(460));

@@ -538,11 +538,97 @@ HRESULT D2DRenderer::CreateRoundedGeometry(const D2D1_RECT_F& rect,
     return sink->Close();
 }
 
+void D2DRenderer::PaintSpot(const D2D1_RECT_F& panel,float radius,float opacity,bool vertical,int iconSize) {
+    const float alpha=std::clamp(m_spotAlpha*opacity,0.f,1.f);
+    if(alpha<.001f || m_hover.light!=hover::Light::Spotlight) return;
+    if(!m_spotBrush || !SameColor(m_spotColor,m_hoverColor)) {
+        const D2D1_GRADIENT_STOP stops[]{
+            {0.f,ToD2DColor(m_hoverColor,.68f)},
+            {.55f,ToD2DColor(m_hoverColor,.31f)},
+            {1.f,ToD2DColor(m_hoverColor,0.f)}
+        };
+        ComPtr<ID2D1GradientStopCollection> colors;
+        if(FAILED(m_target->CreateGradientStopCollection(stops,ARRAYSIZE(stops),D2D1_GAMMA_2_2,
+                  D2D1_EXTEND_MODE_CLAMP,colors.GetAddressOf()))) return;
+        const D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES radial{{0.f,0.f},{0.f,0.f},1.f,1.f};
+        if(FAILED(m_target->CreateRadialGradientBrush(radial,colors.Get(),
+                  m_spotBrush.ReleaseAndGetAddressOf()))) return;
+        m_spotColor=m_hoverColor;
+    }
+    const float extent=iconSize*(.6f+.011f*m_hover.radius);
+    m_spotBrush->SetCenter(vertical ? D2D1::Point2F((panel.left+panel.right)*.5f,m_spotAxis)
+                                    : D2D1::Point2F(m_spotAxis,(panel.top+panel.bottom)*.5f));
+    m_spotBrush->SetRadiusX(vertical?iconSize:extent);
+    m_spotBrush->SetRadiusY(vertical?extent:iconSize);
+    m_spotBrush->SetOpacity(alpha);
+    m_target->FillRoundedRectangle(D2D1::RoundedRect(panel,radius,radius),m_spotBrush.Get());
+}
+
+void D2DRenderer::ApplyHover(const DockRenderItem& item,D2D1_MATRIX_3X2_F matrix,float x,float y,
+                             int size,int iconSize,DockEdge edge,float weight) {
+    const bool vertical=edge==DockEdge::Left || edge==DockEdge::Right;
+    const float sign=edge==DockEdge::Left || edge==DockEdge::Top ? 1.f : -1.f;
+    const float offset=sign*iconSize*.19f*std::clamp(item.lift,-.25f,1.3f)*weight;
+    if(offset!=0.f) {
+        if(vertical) matrix._31+=offset;
+        else matrix._32+=offset;
+        // Keep both the resting slot and the lifted icon clickable.
+        if(auto hit=item.hitRect) {
+            const LONG move=std::lround(offset);
+            if(vertical) { hit->left+=std::min(0L,move); hit->right+=std::max(0L,move); }
+            else { hit->top+=std::min(0L,move); hit->bottom+=std::max(0L,move); }
+        }
+    }
+    if(item.angle!=0.f) {
+        const float radians=(vertical?sign:-sign)*.16f*std::clamp(item.angle,-1.f,1.f)*weight;
+        const float c=std::cos(radians),s=std::sin(radians);
+        // Rotate about the bitmap center before applying jelly and translation.
+        const auto m=matrix;
+        matrix._11=c*m._11+s*m._21;
+        matrix._12=c*m._12+s*m._22;
+        matrix._21=c*m._21-s*m._11;
+        matrix._22=c*m._22-s*m._12;
+        matrix._31+=x*(m._11-matrix._11)+y*(m._21-matrix._21);
+        matrix._32+=x*(m._12-matrix._12)+y*(m._22-matrix._22);
+    }
+    m_target->SetTransform(&matrix);
+    const float alpha=std::clamp(weight*item.opacity,0.f,1.f);
+    const float light=std::clamp(item.light,0.f,1.f)*alpha;
+    if(alpha<=.001f || (light<=.001f && item.wave>=1.f)) return;
+    auto plate=[&](float extent) {
+        const float r=size*extent;
+        return D2D1::RoundedRect(D2D1::RectF(x-r,y-r,x+r,y+r),r*.48f,r*.48f);
+    };
+    auto color=[&](float a){return SUCCEEDED(SetSolidBrushColor(ToD2DColor(m_hoverColor,a)));};
+    switch(m_hover.light) {
+    case hover::Light::Glow:
+        for(int i=1;i<=7;++i) if(color(light*(8-i)*.024f))
+            m_target->FillRoundedRectangle(plate(.51f+i*.03f),m_solidBrush.Get());
+        break;
+    case hover::Light::Highlight:
+        if(color(.36f*light)) m_target->FillRoundedRectangle(plate(.58f),m_solidBrush.Get());
+        break;
+    case hover::Light::Outline:
+        if(color(.94f*light)) m_target->DrawRoundedRectangle(plate(.56f),m_solidBrush.Get(),
+                                                           std::max(1.f,iconSize*.036f));
+        break;
+    case hover::Light::Ripple:
+        if(item.wave<1.f && color(alpha*m_hover.strength*.01f*(1.f-item.wave))) {
+            const float r=size*(.43f+item.wave*(.21f+.002f*m_hover.radius));
+            m_target->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x,y),r,r),m_solidBrush.Get(),
+                                  std::max(1.f,iconSize*.046f));
+        }
+        break;
+    default: break;
+    }
+}
+
 void D2DRenderer::ReleaseTargetResources() noexcept {
     // WIC source pixels are independent of the Direct2D target and can remain
     // cached; only target-dependent bitmaps must be released/recreated.
     for (auto& entry : m_iconCache) entry.second.variants.clear();
     m_solidBrush.Reset();
+    m_spotBrush.Reset();
     m_indicatorGlowBrush.Reset();
     m_indicatorGlowStops.Reset();
     m_hasIndicatorGlowColor = false;
@@ -736,6 +822,7 @@ bool D2DRenderer::Draw(HDC destinationDc,
     const int iconCenterY=normalTop+(normalBottom-normalTop)/2;
     const float centerOffset=(frame.top+frame.bottom)*.5f+subpixel;
     const float normalWeight=std::clamp(1.f-frame.compact,0.f,1.f);
+    PaintSpot(dockRect,topRadius,normalWeight,false,iconSize);
     if (sectionDividerGap > 0 && m_layout.dividerAlpha > 0.f) {
         const float dividerX = static_cast<float>(panelLeft + lineWidth * 2 + horizontalPadding +
             safePinnedCount * (iconSize + itemGap) - itemGap / 2 + sectionDividerGap / 2) + m_layout.dividerOffset;
@@ -787,7 +874,7 @@ bool D2DRenderer::Draw(HDC destinationDc,
             jellyCenterX*(1.f-jellyX)-jellyCenterY*jellyShear,
             jellyCenterY*(1.f-jellyY)-jellyCenterX*jellyShear+dy
         };
-        m_target->SetTransform(&jellyTransform);
+        ApplyHover(item,jellyTransform,jellyCenterX,jellyCenterY,scaledIconSize,iconSize,edge,normalWeight);
 
         // A restrained multi-pass contact shadow follows the original theme's
         // IconShadowSize setting. It is intentionally subtle to avoid making
@@ -1039,6 +1126,7 @@ bool D2DRenderer::DrawVertical(HDC destinationDc,
     }
 
     const int centerX = panelLeft + static_cast<int>(panelWidth * 0.5f);
+    PaintSpot(panelRect,topRadius,1.f,true,iconSize);
     const int firstCenterY = panelTop + lineWidth * 2 + padding + iconSize / 2;
     if (sectionDividerGap > 0 && m_layout.dividerAlpha > 0.f) {
         const float dividerY = static_cast<float>(firstCenterY +
@@ -1085,7 +1173,7 @@ bool D2DRenderer::DrawVertical(HDC destinationDc,
             jellyCenterX * (1.0f - jellyX) - jellyCenterY * jellyShear,
             jellyCenterY * (1.0f - jellyY) - jellyCenterX * jellyShear
         };
-        m_target->SetTransform(&jellyTransform);
+        ApplyHover(item,jellyTransform,jellyCenterX,jellyCenterY,scaledIconSize,iconSize,edge,1.f);
 
         PaintIconShadow(iconX, iconY, scaledIconSize, static_cast<float>(theme.iconShadowSize)*iconSize*.1f,
                         opacity, item.bounceOffset + std::max(0.f, item.zoom-1.f));

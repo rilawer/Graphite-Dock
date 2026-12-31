@@ -16,8 +16,8 @@ using prefs::width;
 using prefs::height;
 using prefs::rail;
 constexpr int navBase=5700,presetBase=5720,modeId=6300,toneBase=6310,motionId=6320;
-constexpr const wchar_t* names[]={L"Оформление",L"Поведение",L"Анимации",L"Музыка",L"Общие",L"Панель",L"Индикаторы",L"Разделитель",L"Профили",L"Интерфейс",L"Трей"};
-constexpr const wchar_t* icons[]={L"\uE790",L"\uE7C4",L"\uE768",L"\uE8D6",L"\uE713",L"\uE771",L"\uEA3A",L"\uE8C4",L"\uE8B7",L"\uE706",L"\uE7F4"};
+constexpr const wchar_t* names[]={L"Оформление",L"Поведение",L"Анимации",L"Музыка",L"Общие",L"Панель",L"Индикаторы",L"Разделитель",L"Профили",L"Интерфейс",L"Трей",L"Наведение"};
+constexpr const wchar_t* icons[]={L"\uE790",L"\uE7C4",L"\uE768",L"\uE8D6",L"\uE713",L"\uE771",L"\uEA3A",L"\uE8C4",L"\uE8B7",L"\uE706",L"\uE7F4",L"\uE7C9"};
 constexpr const wchar_t* hints[]={
     L"Посмотрите, как размер значков и фон меняют вид дока.",
     L"Выберите край экрана и условия, при которых док скрывается.",
@@ -29,7 +29,10 @@ constexpr const wchar_t* hints[]={
     L"Отделите закреплённые приложения от остальных открытых окон.",
     L"Сохраните варианты оформления или перенесите их на другой компьютер.",
     L"Выберите оформление окна настроек. У дока своя тема.",
-    L"Трей работает при замене панели задач Windows. Скрытие независимо от дока."};
+    L"Трей работает при замене панели задач Windows. Скрытие независимо от дока.",
+    L"Сочетайте движение и подсветку или отключите оба эффекта."};
+static_assert(std::size(names)==prefs::order.size() && std::size(icons)==prefs::order.size() &&
+              std::size(hints)==prefs::order.size());
 inline constexpr int closeId=6350, minimizeId=6351;
 inline Preview preview;
 inline DockBackBuffer surface;
@@ -173,11 +176,11 @@ void paint(HWND hwnd,PaintPreview paintPreview) {
     text(dc,box(77,15,139,32),L"Graphite Dock",bold,ink);
     fill(dc,box(20,59,180,1),line);
     text(dc,box(24,69,170,24),L"ДОК",smallFont,muted);
-    text(dc,box(24,301,177,24),L"ВЗАИМОДЕЙСТВИЕ",smallFont,muted);
-    text(dc,box(24,495,177,24),L"ПРИЛОЖЕНИЕ",smallFont,muted);
+    text(dc,box(24,prefs::navY(5)-29,177,24),L"ВЗАИМОДЕЙСТВИЕ",smallFont,muted);
+    text(dc,box(24,prefs::navY(10)-29,177,24),L"ПРИЛОЖЕНИЕ",smallFont,muted);
     const int start=prefs::navY(prefs::rowOf(previousPage)), end=prefs::navY(prefs::rowOf(page));
     const int marker=start+static_cast<int>(std::lround((end-start)*progress(transition)));
-    fill(dc,box(6,marker+10,3,20),accent,2);
+    fill(dc,box(6,marker+8,3,20),accent,2);
     fill(dc,box(20,610,180,1),line);
     text(dc,box(24,628,168,28),L"Версия " GRAPHITE_VERSION_W,body,muted);
     const int slide=static_cast<int>(std::lround(7*(1.f-progress(transition))));
@@ -196,7 +199,8 @@ void paint(HWND hwnd,PaintPreview paintPreview) {
         }
         plate(dc,box(248,225,684,370),card,line);
     } else {
-        constexpr int split[]={0,439,312,245,190,0,0,0,410,326,0};
+        constexpr int split[]={0,439,312,245,190,0,0,0,410,326,0,279};
+        static_assert(std::size(split)==prefs::order.size());
         const int boundary=split[page];
         if(boundary) {
             plate(dc,box(248,94,684,boundary-100),card,line);
@@ -263,8 +267,8 @@ inline LRESULT draw(const DRAWITEMSTRUCT& d) {
         const float amount=i==page?progress(transition):(i==previousPage?1.f-progress(transition):0.f);
         if(amount>0 || hover || pressed)
             fill(dc,r,blend(sidebar,selected,std::max(static_cast<int>(100*amount),pressed?95:hover?54:0)),9);
-        text(dc,box(12,0,24,40),icons[i],symbol,i==page?ink:muted,DT_CENTER);
-        text(dc,box(46,0,143,40),label,i==page?bold:body,i==page?ink:muted);
+        text(dc,box(12,0,24,prefs::navHeight),icons[i],symbol,i==page?ink:muted,DT_CENTER);
+        text(dc,box(46,0,143,prefs::navHeight),label,i==page?bold:body,i==page?ink:muted);
     } else if(id>=toneBase && id<toneBase+prefs::accentCount) {
         const int index=id-toneBase;
         fill(dc,r,card);

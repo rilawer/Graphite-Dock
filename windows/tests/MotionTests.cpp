@@ -2,6 +2,7 @@
 #undef NDEBUG
 #endif
 #include "graphics/MenuMotion.h"
+#include "graphics/Hover.h"
 #include <cassert>
 #include <iostream>
 #include <vector>
@@ -66,7 +67,62 @@ static void checkMenuMotion() {
     }
 }
 
+static void checkHover() {
+    using namespace hover;
+    for(auto line:{L"",L"v2 1 1 1 100 100 50 100",L"v1 1 2 -1 90 90 90 90",
+                   L"v1 0 6 1 100 100 50 100",L"v1 4 2 6 80 0 0 0",
+                   L"v1 4 2 6 80 150 50 101 junk",L"v1 3 2 6 80 150 50 126"})
+        assert(decode(line)==Options{});
+    for(int m=0;m<5;++m) for(int l=0;l<6;++l) for(int hz:{60,120,144,240}) {
+        Options o{static_cast<Movement>(m),static_cast<Light>(l)};
+        o.color=6;
+        const auto text=encode(o);
+        assert(decode(std::wstring(text.begin(),text.end()))==o);
+        assert(o.enabled()==(m!=0 || l!=0));
+        hover::Icon icon;
+        Spot spot;
+        Frame frame(o,300,false,1.f/hz);
+        float zoom=1.f;
+        bool busy=false;
+        for(int i=0;i<hz*2;++i) {
+            zoom=1.f;
+            busy=frame.advance(icon,true,.25f,zoom);
+            if(frame.advance(spot,true,i<3?100.f:7300.f)) busy=true;
+            if(!i) {
+                assert((busy || zoom>1.f)==o.enabled());
+                assert((icon.wave<1.f)==(l==3));
+            }
+        }
+        assert(!busy && icon.wave==1.f);
+        assert(zoom==(m==1 ? 1.f+motion::magnify(.25f) : 1.f));
+        assert((icon.lift.x>0.f)==(m==2 || m==4));
+        assert((icon.angle.x>0.f)==(m==3 || m==4));
+        assert((icon.light.x>0.f)==(l==1 || l==2 || l==5));
+        assert((spot.alpha.x==1.f)==(l==4));
+        if(l==4) assert(spot.axis.x==7300.f);
+        for(int i=0;i<hz*2;++i) {
+            busy=frame.advance(icon,false,0.f,zoom);
+            if(frame.advance(spot,false,0.f)) busy=true;
+        }
+        assert(!busy && icon.lift.x==0.f && icon.angle.x==0.f &&
+               icon.light.x==0.f && spot.alpha.x==0.f && !icon.inside);
+    }
+    Options o;
+    hover::Icon icon;
+    for(float slots:{-2.f,-1.f,0.f,.5f,1.25f,2.2f}) {
+        float zoom=1.f;
+        Frame(o,300,false,1.f/60).advance(icon,true,slots,zoom);
+        assert(zoom==1.f+motion::magnify(slots));
+    }
+    o.strength=0;
+    o.light=Light::Ripple;
+    float zoom=1.f;
+    assert(!Frame(o,300,false,.01f).advance(icon,true,0.f,zoom) && zoom==1.f);
+    std::cout << "Hover combinations and idle checks OK\n";
+}
+
 int main() {
+    checkHover();
     checkMenuMotion();
     using namespace motion;
     int cases = 0;

@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include "MenuMotion.h"
+#include "Hover.h"
 #include "Style.h"
 #include <d2d1.h>
 #include <dxgiformat.h>
@@ -46,6 +47,7 @@ struct DockRenderItem {
     bool dragged{};
     float indicatorOpacity{1.0f};
     float spread{}, collapse{}, shift{};
+    float lift{},angle{},light{},wave{1.f};
 
 };
 
@@ -58,6 +60,12 @@ public:
     void SetStyle(const style::Style& s) { m_style=s; }
     void SetLayout(motion::Layout value, bool glass) noexcept { m_layout = value; m_glass = glass; }
     void SetMenuFrame(motion::MenuFrame value) noexcept {m_menu=value;}
+    void SetHover(const hover::Options& options,ThemeColor color,const hover::Spot& spot,float opacity) {
+        m_hover=options;
+        m_hoverColor=color;
+        m_spotAxis=spot.axis.x;
+        m_spotAlpha=spot.alpha.x*opacity;
+    }
     RECT PanelBounds() const noexcept { return m_bounds; }
     HRESULT Initialize();
     void Shutdown() noexcept;
@@ -76,6 +84,13 @@ public:
               bool whiteSurStyle = true);
 
 private:
+    hover::Options m_hover{};
+    ThemeColor m_hoverColor{},m_spotColor{};
+    Microsoft::WRL::ComPtr<ID2D1RadialGradientBrush> m_spotBrush;
+    float m_spotAxis{},m_spotAlpha{};
+    void PaintSpot(const D2D1_RECT_F& panel,float radius,float opacity,bool vertical,int iconSize);
+    void ApplyHover(const DockRenderItem& item,D2D1_MATRIX_3X2_F matrix,float x,float y,
+                    int size,int iconSize,DockEdge edge,float weight);
     motion::Layout m_layout{};
     style::Style m_style;
     void PaintMarker(float x,float y,float scale,float alpha,ThemeColor color,bool vertical,UINT count);

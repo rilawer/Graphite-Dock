@@ -98,6 +98,7 @@ struct DockItem {
     int visualShift{};
     float zoom{ 1.0f };
     float zoomVelocity{};
+    hover::Icon hoverState{};
     float bounceOffset{};       // Vertical displacement in icon-size units.
     float bounceVelocity{};
     float opacity{ 1.0f };
@@ -131,6 +132,7 @@ static int g_dragIndex = -1;
 static std::uint64_t g_dragItemId{};
 static bool g_dragging{};
 static bool g_mouseInside{};
+static hover::Spot g_spot{};
 static int g_mouseX{}; // Active axis: X for horizontal docks, Y for vertical docks.
 static POINT g_dragStart{};
 static int g_dragGrabOffset{};
@@ -179,6 +181,7 @@ struct DockBehaviorSettings {
     bool glassEnabled{};
     bool jellyEnabled{ true };
     int jellyStrengthPercent{ 65 }; // Noticeable but restrained vertical squash/stretch amount.
+    hover::Options hoverOptions{};
     int jellyInertiaPercent{ 65 };  // Higher values allow a little more rebound.
 };
 
@@ -366,7 +369,7 @@ static constexpr wchar_t kSettingsWindowClass[] = L"GraphiteDockSettingsCenter";
 
 enum SettingsPage : int { SettingsAppearance = 0, SettingsBehavior = 1,
                            SettingsAnimations = 2, SettingsMusic = 3,
-                           SettingsGeneral = 4, SettingsPanel, SettingsMarkers, SettingsDivider, SettingsProfiles, SettingsInterface, SettingsTray, SettingsPageCount };
+                           SettingsGeneral = 4, SettingsPanel, SettingsMarkers, SettingsDivider, SettingsProfiles, SettingsInterface, SettingsTray, SettingsHover, SettingsPageCount };
 
 enum SettingsControlId : int {
     SettingsThemeComboId = 5101,
@@ -432,6 +435,8 @@ struct SettingsCenterControls {
     HWND jellyStrengthValue{};
     HWND jellyInertiaTrack{};
     HWND jellyInertiaValue{};
+    HWND hoverMotion{},hoverLight{},hoverColor{};
+    HWND hoverTracks[4]{},hoverValues[4]{};
     HWND musicApp{};
     std::vector<std::wstring> musicKeys;
     HWND traySliders[6]{},trayValues[6]{},trayBlur{},trayTop{},trayAuto{};
@@ -665,6 +670,8 @@ static void LoadBehaviorSettings() {
             g_behavior.jellyStrengthPercent = ParseBoundedInteger(value, 65, 0, 100);
         } else if (key == L"jelly_inertia") {
             g_behavior.jellyInertiaPercent = ParseBoundedInteger(value, 65, 0, 100);
+        } else if (key == L"hover") {
+            g_behavior.hoverOptions=hover::decode(value);
         } else if (key == L"layout_profile") {
             compactLayoutProfileFound = value == L"whitesur-compact-v1";
         }
@@ -2410,6 +2417,7 @@ static DarkDockMenuEntry PageChoices() {
         {menuPage+SettingsAppearance,L"Оформление",true,false,L"\uE790"},
         {menuPage+SettingsBehavior,L"Поведение",true,false,L"\uE7C4"},
         {menuPage+SettingsAnimations,L"Анимации",true,false,L"\uE768"},
+        {menuPage+SettingsHover,L"Наведение",true,false,L"\uE7C9"},
         {menuPage+SettingsMusic,L"Музыка",true,false,L"\uE8D6"},
         {menuPage+SettingsTray,L"Трей",true,false,L"\uE7F4"},
         {menuPage+SettingsProfiles,L"Профили",true,false,L"\uE8B7"},
@@ -3806,10 +3814,10 @@ static bool UpdateAnimation() {
     // enlarged and protruding below the screen edge after auto-hide begins.
     const bool dockIsHiding = g_dockVisibilityTargetProgress >= 0.5f ||
                               g_dockVisibilityProgress > 0.001f;
-    const int zoomReturnDuration = dockIsHiding
-        ? std::min(g_theme.slideTime, 150)
-        : g_theme.slideTime;
-    const motion::Spring zoomSpring(std::clamp(zoomReturnDuration, 120, 420), dockIsHiding ? 1.f : .84f, deltaSeconds);
+    const hover::Frame hoverFrame(g_behavior.hoverOptions,g_theme.slideTime,dockIsHiding,deltaSeconds);
+    const bool hovering=g_mouseInside && !g_dragging && !g_dockVisibilityAnimating &&
+        !dockIsHiding && g_behavior.hoverOptions.enabled();
+    if(hoverFrame.advance(g_spot,hovering,static_cast<float>(g_mouseX))) animating=true;
     const motion::Spring pressSpring(g_theme.clickTime, .87f, deltaSeconds);
     const motion::Spring bounceSpring(g_theme.launchBounceTime, .57f, deltaSeconds);
     const motion::Spring fadeSpring(g_theme.fadeTime, 1.f, deltaSeconds);
@@ -3853,17 +3861,14 @@ static bool UpdateAnimation() {
         }
 
         float zoomTarget = item.removing ? 0.82f : 1.0f;
-        const bool dockFullyVisibleForHover = !g_dockVisibilityAnimating &&
-            g_dockVisibilityProgress <= 0.001f && g_dockVisibilityTargetProgress <= 0.001f;
-        if (!item.removing && !g_dragging && g_mouseInside && dockFullyVisibleForHover &&
-            item.hit.right > item.hit.left) {
-            const float itemAxisCenter = static_cast<float>(IsVerticalDock()
-                ? (item.hit.top + item.hit.bottom) / 2
-                : (item.hit.left + item.hit.right) / 2);
-            const float stableCenter = itemAxisCenter - static_cast<float>(item.visualShift);
-            zoomTarget += motion::magnify((static_cast<float>(g_mouseX) - stableCenter) /
-                                         (iconSize + CurrentItemGap()));
+        const bool over=hovering && !item.removing && item.hit.right>item.hit.left;
+        float slots=0.f;
+        if(over) {
+            const int center=IsVerticalDock() ? (item.hit.top+item.hit.bottom)/2 :
+                                               (item.hit.left+item.hit.right)/2;
+            slots=static_cast<float>(g_mouseX-center+item.visualShift)/(iconSize+CurrentItemGap());
         }
+        if(hoverFrame.advance(item.hoverState,over,slots,zoomTarget)) animating=true;
 
         const float pressTarget = (!item.removing && static_cast<int>(i) == g_pressedIndex) ? 0.92f : 1.0f;
         const float opacityTarget = item.removing ? 0.0f : 1.0f;
@@ -3897,7 +3902,7 @@ static bool UpdateAnimation() {
             jellyTargetY = 1.0f + stretch * yy - squash * xx;
             jellyTargetShear = (stretch + squash) * xy;
         }
-        if (zoomSpring.advance(item.zoom, item.zoomVelocity, zoomTarget)) animating = true;
+        if (hoverFrame.spring.advance(item.zoom, item.zoomVelocity, zoomTarget)) animating = true;
         if (pressSpring.advance(item.pressScale, item.pressVelocity, pressTarget)) animating = true;
         if (jellySpring.advance(item.jellyScaleX, item.jellyVelocityX, jellyTargetX)) animating = true;
         if (jellySpring.advance(item.jellyScaleY, item.jellyVelocityY, jellyTargetY)) animating = true;
@@ -4334,8 +4339,8 @@ static void DrawDock() {
     }
     g_renderItems.clear();
     if (g_renderItems.capacity() < g_items.size()) g_renderItems.reserve(g_items.size());
+    const float visibleHoverWeight = 1.0f - SmootherStep(g_dockVisibilityProgress);
     for (auto& item : g_items) {
-        const float visibleHoverWeight = 1.0f - SmootherStep(g_dockVisibilityProgress);
         const float renderZoom = 1.0f + (item.zoom - 1.0f) * visibleHoverWeight;
         g_renderItems.push_back(DockRenderItem{
             item.id,
@@ -4361,6 +4366,13 @@ static void DrawDock() {
             g_dragging && item.id == g_dragItemId,
             SmootherStep(item.indicatorProgress)
         });
+        auto& render=g_renderItems.back();
+        if(!render.dragged) {
+            render.lift=item.hoverState.lift.x*visibleHoverWeight;
+            render.angle=item.hoverState.angle.x*visibleHoverWeight;
+            render.light=item.hoverState.light.x*visibleHoverWeight;
+            render.wave=item.hoverState.wave;
+        }
     }
 
     const int pins = PinnedItemCount();
@@ -4371,6 +4383,9 @@ static void DrawDock() {
         if (!g_renderItems[i].dragged)
             g_renderItems[i].xOffset += static_cast<float>(g_items[i].visualShift);
     }
+    const auto& options=g_behavior.hoverOptions;
+    const COLORREF color=options.color==6 ? RGB(255,255,255) : graphite::colors[options.color];
+    g_renderer.SetHover(options,{GetRValue(color),GetGValue(color),GetBValue(color),255},g_spot,visibleHoverWeight);
     g_renderer.SetStyle(g_style);
     g_renderer.SetLayout(layout, g_behavior.glassEnabled);
     g_renderer.SetMenuFrame(g_menuMotion.current);
@@ -4659,10 +4674,16 @@ static bool IsPointerOverVisibleDockSurface(const POINT& point) {
     return false;
 }
 
+static bool PreviewingHover() {
+    return g_settingsReady && settingsui::page==SettingsHover && g_settingsHwnd &&
+        IsWindowVisible(g_settingsHwnd) && !IsIconic(g_settingsHwnd);
+}
+
 static void UpdateDockHoverStateFromPhysicalCursor(HWND hwnd) {
     const bool blocked = g_shellPanels.blocksHover() || g_menuMotion.running || g_dragging || g_dragItemId != 0 || g_dockVisibilityAnimating ||
         g_dockVisibilityProgress > 0.001f || g_dockVisibilityTargetProgress > 0.001f ||
-        g_dockContextMenuOpen || (g_settingsHwnd && IsWindowVisible(g_settingsHwnd) && !IsIconic(g_settingsHwnd));
+        g_dockContextMenuOpen || (g_settingsHwnd && IsWindowVisible(g_settingsHwnd) &&
+                                 !IsIconic(g_settingsHwnd) && !PreviewingHover());
     if (blocked || !hwnd || !IsWindow(hwnd)) {
         const bool hadHover = g_mouseInside || g_mouseX != 0;
         g_mouseInside = false;
@@ -4681,7 +4702,7 @@ static void UpdateDockHoverStateFromPhysicalCursor(HWND hwnd) {
         const bool changed = !g_mouseInside || g_mouseX != axis;
         g_mouseInside = true;
         g_mouseX = axis;
-        if (changed) StartAnimation(hwnd);
+        if (changed && g_behavior.hoverOptions.enabled()) StartAnimation(hwnd);
         return;
     }
 
@@ -4882,6 +4903,13 @@ static void UpdateDockBehavior(HWND hwnd) {
         return;
     }
     if(g_taskbarHidden && full && !g_dragging) {SetDockVisibilityTarget(true,hwnd);return;}
+    if(!g_dockContextMenuOpen && PreviewingHover()) {
+        UpdateDockHoverStateFromPhysicalCursor(hwnd);
+        g_overlapHideCandidateAt=0;
+        g_lastDockPointerAt=now;
+        SetDockVisibilityTarget(false,hwnd);
+        return;
+    }
     // Do not move the dock while one of its own menus/settings is being used.
     if (g_dockContextMenuOpen || (g_settingsHwnd && IsWindowVisible(g_settingsHwnd) && !IsIconic(g_settingsHwnd))) {
         g_mouseInside = false;
@@ -5031,7 +5059,9 @@ static void SelectComboText(HWND combo, const std::vector<std::wstring>& values,
 static_assert(SettingsPageCount==static_cast<int>(prefs::order.size()));
 static void SetSettingsPage(int page) {
     page = std::clamp(page, 0, SettingsPageCount - 1);
+    const bool leavingHover=settingsui::page==SettingsHover && page!=SettingsHover;
     settingsui::switchPage(g_settingsHwnd,page);
+    if(leavingHover) UpdateDockHoverStateFromPhysicalCursor(g_hwnd);
     if (page==SettingsAppearance) settingsui::preview.dirty=true;
     for (int i = 0; i < SettingsPageCount; ++i) {
         InvalidateRect(g_settingsControls.nav[i], nullptr, FALSE);
@@ -5054,7 +5084,25 @@ static int GetEditInteger(HWND edit, int fallback, int minimum, int maximum) {
     return ParseBoundedInteger(TrimConfigText(buffer), fallback, minimum, maximum);
 }
 
+static void PreviewHover() {
+    const auto& c=g_settingsControls;
+    auto selection=[](HWND combo,int maximum) {
+        return std::clamp(static_cast<int>(SendMessageW(combo,CB_GETCURSEL,0,0)),0,maximum);
+    };
+    auto value=[&](int i){return static_cast<int>(SendMessageW(c.hoverTracks[i],TBM_GETPOS,0,0));};
+    g_behavior.hoverOptions={static_cast<hover::Movement>(selection(c.hoverMotion,4)),
+        static_cast<hover::Light>(selection(c.hoverLight,5)),selection(c.hoverColor,6),
+        value(0),value(1),value(2),value(3)};
+    g_previewChanged=true;
+    StartAnimation(g_hwnd);
+}
+
 static void UpdateSettingsSliderLabels() {
+    for(int i=0;i<4;++i) {
+        const auto& c=g_settingsControls;
+        const auto value=SendMessageW(c.hoverTracks[i],TBM_GETPOS,0,0);
+        SetWindowTextW(c.hoverValues[i],(std::to_wstring(value)+L"%").c_str());
+    }
     for(int i=0;i<6;++i) {
         const auto& c=g_settingsControls;
         if(!c.trayValues[i]) continue;
@@ -5183,7 +5231,7 @@ static void CreateSettingsCenterControls(HWND hwnd) {
     for (int row=0; row<SettingsPageCount; ++row) {
         const int i=prefs::order[row];
         c.nav[i]=CreateSettingsControl(hwnd,-1,L"BUTTON",ui::names[i],WS_TABSTOP,
-            14,prefs::navY(row),192,40,ui::navBase+i);
+            14,prefs::navY(row),192,prefs::navHeight,ui::navBase+i);
     }
     auto combo=[&](int page,int y,const wchar_t* label,int id) {
         CreateSettingsLabel(hwnd,page,label,250,y,221);
@@ -5293,6 +5341,31 @@ static void CreateSettingsCenterControls(HWND hwnd) {
     c.hideDelayTrack=slider(SettingsBehavior,397,L"Задержка скрытия",SettingsHideDelayTrackId,
                             100,5000,g_behavior.hideDelayMs,c.hideDelayValue);
     CreateSettingsLabel(hwnd,SettingsBehavior,L"Для смещения влево или вверх введите отрицательное число.",250,457,584);
+
+    const auto& hoverSettings=g_behavior.hoverOptions;
+    c.hoverMotion=combo(SettingsHover,115,L"Движение значков",6400);
+    for(auto name:{L"Без движения",L"Увеличение",L"Подъём",L"Наклон",L"Пружина"})
+        AddComboOption(c.hoverMotion,name);
+    c.hoverLight=combo(SettingsHover,159,L"Подсветка",6401);
+    for(auto name:{L"Без подсветки",L"Свечение",L"Подложка",L"Волна",L"Прожектор",L"Контур"})
+        AddComboOption(c.hoverLight,name);
+    c.hoverColor=combo(SettingsHover,203,L"Цвет подсветки",6402);
+    for(auto name:{L"Сиреневый",L"Синий",L"Мятный",L"Фиолетовый",L"Розовый",L"Оранжевый",L"Белый"})
+        AddComboOption(c.hoverColor,name);
+    SendMessageW(c.hoverMotion,CB_SETCURSEL,static_cast<int>(hoverSettings.movement),0);
+    SendMessageW(c.hoverLight,CB_SETCURSEL,static_cast<int>(hoverSettings.light),0);
+    SendMessageW(c.hoverColor,CB_SETCURSEL,hoverSettings.color,0);
+    const struct { const wchar_t* name; int low,high,value; } sliders[]{
+        {L"Интенсивность",0,100,hoverSettings.strength},
+        {L"Скорость",50,200,hoverSettings.speed},
+        {L"Плавность",0,100,hoverSettings.smoothing},
+        {L"Радиус действия",25,125,hoverSettings.radius}
+    };
+    for(int i=0;i<4;++i) {
+        const auto& f=sliders[i];
+        c.hoverTracks[i]=slider(SettingsHover,260+45*i,f.name,6410+i*2,f.low,f.high,f.value,c.hoverValues[i]);
+    }
+    CreateSettingsLabel(hwnd,SettingsHover,L"Проведите курсором по доку, чтобы проверить эффект.",250,451,584);
 
     c.animationTrack=slider(SettingsAnimations,127,L"Появление и скрытие",SettingsAnimationTrackId,
                             360,1500,g_behavior.animationMs,c.animationValue);
@@ -5466,6 +5539,7 @@ static bool ApplySettingsCenter(HWND owner) {
     behaviorText += "jelly_enabled=" + std::string(candidate.jellyEnabled ? "true" : "false") + "\r\n";
     behaviorText += "jelly_strength=" + std::to_string(candidate.jellyStrengthPercent) + "\r\n";
     behaviorText += "jelly_inertia=" + std::to_string(candidate.jellyInertiaPercent) + "\r\n";
+    behaviorText += "hover=" + hover::encode(candidate.hoverOptions) + "\r\n";
     behaviorText += "layout_profile=whitesur-compact-v1\r\n";
 
     const auto selectedPlayer=SelectedPlayerKey();
@@ -5819,6 +5893,7 @@ static LRESULT CALLBACK SettingsCenterWndProc(HWND hwnd, UINT message, WPARAM wP
             UpdateSettingsSliderLabels();
             SetWindowTextW(c.status,L"Есть изменения");
             if (ui::page==SettingsAppearance) PreviewAppearance(false);
+            if (ui::page==SettingsHover) PreviewHover();
         }
         return 0;
     case WM_COMMAND: {
@@ -5882,6 +5957,7 @@ static LRESULT CALLBACK SettingsCenterWndProc(HWND hwnd, UINT message, WPARAM wP
         if (event==CBN_SELCHANGE || event==EN_CHANGE) {
             SetWindowTextW(c.status,L"Есть изменения");
             if (command==SettingsThemeComboId) PreviewAppearance(true);
+            if (command>=6400 && command<=6402 && event==CBN_SELCHANGE) PreviewHover();
             return 0;
         }
         if (command == SettingsApplyId && HIWORD(wParam) == BN_CLICKED) {
