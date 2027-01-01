@@ -26,8 +26,36 @@ int main() {
         }
     }
     check(!s.decode(s.encode()+"more"));
-    auto legacy=s.encode(); legacy.replace(0,14,"PlankStyle1");
-    Style migrated; check(migrated.decode(legacy) && migrated.v==s.v);
+    for(auto header:{"GraphiteStyle1","PlankStyle1"}) {
+        std::string legacy=header;
+        Style previous;
+        previous.v[Background]=0x123456;
+        previous.v[Opacity]=53;
+        for(int i=0;i<EndColor;++i) legacy+=" "+std::to_string(previous.v[i]);
+        Style migrated;
+        migrated.menuPreset(Preset::Aurora);
+        check(migrated.decode(legacy) && migrated.v==previous.v);
+        check(!migrated.decode(legacy+" 1"));
+    }
+    for(auto panel:{Preset::Theme,Preset::Liquid,Preset::Graphite,Preset::Aurora})
+        for(auto menu:{Preset::Theme,Preset::Liquid,Preset::Graphite,Preset::Aurora}) {
+            Style next,copy;
+            next.v[IconSize]=57; next.v[Marker]=0x123456;
+            next.panelPreset(panel);
+            auto first=next;
+            next.menuPreset(menu);
+            for(int i=0;i<MenuTop;++i) check(next.v[i]==first.v[i]);
+            check(next[IconSize]==57 && next[Marker]==0x123456);
+            check(copy.decode(next.encode()) && copy.v==next.v);
+            copy.panelPreset(Preset::Theme);
+            for(int i=MenuTop;i<Count;++i) check(next.v[i]==copy.v[i]);
+            copy.menuPreset(Preset::Theme);
+            check(copy[MenuWidth]==266 && copy[Shine]==0);
+        }
+    Style glass;
+    glass.panelPreset(Preset::Liquid);
+    auto colors=glass.apply(original);
+    check(colors.fillStartColor.r!=colors.fillEndColor.r && colors.outerStrokeColor.a==110);
     check(!s.decode("GraphiteStyle1 0"));
     check(!s.decode(std::string(2000,' ')));
     check(!s.decode("GraphiteStyle2 1"));

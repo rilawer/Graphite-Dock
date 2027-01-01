@@ -64,6 +64,30 @@ static void checkRenderer() {
         assert(paint()!=rest);
         item.angle=0.f;
         assert(paint()==rest && EqualRect(&hit,&bounds));
+        for(auto preset:{style::Preset::Liquid,style::Preset::Graphite,style::Preset::Aurora}) {
+            style::Style surface;
+            surface.panelPreset(preset);
+            auto draw=[&] {
+                renderer.SetStyle(surface);
+                renderer.SetLayout({},surface[style::Glass]!=0);
+                std::memset(buffer.pixels,0,side*side*4);
+                assert(renderer.Draw(buffer.memoryDc,viewport,items,1,size,surface.apply(theme),
+                                     edge,surface[style::Opacity]*.01f));
+                GdiFlush();
+                auto bytes=static_cast<const BYTE*>(buffer.pixels);
+                return std::vector<BYTE>(bytes,bytes+side*side*4);
+            };
+            auto image=draw();
+            assert(image!=rest && !IsRectEmpty(&hit));
+            surface.v[style::Shine]=100-surface[style::Shine];
+            assert(draw()!=image);
+            image=draw();
+            surface.v[style::Direction]=2;
+            assert(draw()!=image);
+        }
+        renderer.SetStyle(style::Style{});
+        renderer.SetLayout({},false);
+        assert(paint()==rest);
     }
     renderer.Shutdown();
 }

@@ -369,7 +369,7 @@ static constexpr wchar_t kSettingsWindowClass[] = L"GraphiteDockSettingsCenter";
 
 enum SettingsPage : int { SettingsAppearance = 0, SettingsBehavior = 1,
                            SettingsAnimations = 2, SettingsMusic = 3,
-                           SettingsGeneral = 4, SettingsPanel, SettingsMarkers, SettingsDivider, SettingsProfiles, SettingsInterface, SettingsTray, SettingsHover, SettingsPageCount };
+                           SettingsGeneral = 4, SettingsPanel, SettingsMarkers, SettingsDivider, SettingsProfiles, SettingsInterface, SettingsTray, SettingsHover, SettingsMenu, SettingsPageCount };
 
 enum SettingsControlId : int {
     SettingsThemeComboId = 5101,
@@ -410,6 +410,8 @@ enum SettingsControlId : int {
 
 struct SettingsCenterControls {
     HWND nav[SettingsPageCount]{};
+    std::vector<HWND> surfaces[5];
+    int panelTab{},menuTab{2};
     HWND themeCombo{};
     std::vector<std::wstring> themeValues;
     HWND iconThemeCombo{};
@@ -2417,6 +2419,7 @@ static DarkDockMenuEntry PageChoices() {
         {menuPage+SettingsAppearance,L"Оформление",true,false,L"\uE790"},
         {menuPage+SettingsBehavior,L"Поведение",true,false,L"\uE7C4"},
         {menuPage+SettingsAnimations,L"Анимации",true,false,L"\uE768"},
+        {menuPage+SettingsMenu,L"Меню ПКМ",true,false,L"\uE8FD"},
         {menuPage+SettingsHover,L"Наведение",true,false,L"\uE7C9"},
         {menuPage+SettingsMusic,L"Музыка",true,false,L"\uE8D6"},
         {menuPage+SettingsTray,L"Трей",true,false,L"\uE7F4"},
@@ -2521,7 +2524,7 @@ static void ShowDockContextMenu(HWND hwnd, POINT clientPoint) {
         const DockItem* selected=itemId?&*it:nullptr;
         return TrackDarkDockMenu(hwnd,DockPopupAnchor(hwnd,selected,screenPoint),entries,
                                  selected?AppCaption(*selected):L"Graphite Dock",
-                                 selected?selected->icon:g_trayIcon);
+                                 selected?selected->icon:g_trayIcon,&g_style);
     };
     UINT command=player?DockMenuMusic:showActions();
     if (command==DockMenuMusic) {
@@ -5056,6 +5059,18 @@ static void SelectComboText(HWND combo, const std::vector<std::wstring>& values,
     SendMessageW(combo, CB_SETCURSEL, selected, 0);
 }
 
+static void ShowSurfaceTab(HWND hwnd,int page) {
+    auto& c=g_settingsControls;
+    for(int i=0;i<5;++i) {
+        const bool current=i==(i<2?c.panelTab:c.menuTab);
+        const auto button=GetDlgItem(hwnd,6500+i);
+        if(current) SetPropW(button,L"CurrentTab",reinterpret_cast<HANDLE>(INT_PTR{1}));
+        else RemovePropW(button,L"CurrentTab");
+        InvalidateRect(button,nullptr,FALSE);
+        const bool visible=current && page==(i<2?SettingsPanel:SettingsMenu);
+        for(auto control:c.surfaces[i]) ShowWindow(control,visible?SW_SHOWNA:SW_HIDE);
+    }
+}
 static_assert(SettingsPageCount==static_cast<int>(prefs::order.size()));
 static void SetSettingsPage(int page) {
     page = std::clamp(page, 0, SettingsPageCount - 1);
@@ -5070,6 +5085,7 @@ static void SetSettingsPage(int page) {
             if (IsWindow(control)) ShowWindow(control, command);
         }
     }
+    ShowSurfaceTab(g_settingsHwnd,page);
     if (g_settingsHwnd) InvalidateRect(g_settingsHwnd,nullptr,FALSE);
 }
 
@@ -5171,10 +5187,13 @@ static std::string StyleData(const std::wstring& panel,const std::wstring& icons
 }
 static COLORREF WinColor(int n) {return RGB((n>>16)&255,(n>>8)&255,n&255);}
 static void SyncStyleControls(HWND hwnd) {
-    for(int i=0;i<style::IconSize;++i) {
-        int value=g_style.v[i], id=6000+2*i;
+    for(int i=0;i<style::Count;++i) {
+        if(i==style::IconSize || i==style::Spacing) continue;
+        int value=g_style.v[i], id=(i<style::IconSize?6000:6600)+2*i;
+        if(i==style::Opacity) value=static_cast<int>(SendMessageW(g_settingsControls.opacityTrack,TBM_GETPOS,0,0));
+        if(i==style::Glass) value=settingsui::checked(g_settingsControls.glassCheck);
         HWND h=GetDlgItem(hwnd,id);
-        if(i<=style::Divider) {
+        if(style::isColor(i)) {
             wchar_t name[40]=L"По теме";
             if(value>=0) {
                 swprintf_s(name,40,L"#%06X",static_cast<unsigned>(value));
@@ -5182,12 +5201,14 @@ static void SyncStyleControls(HWND hwnd) {
             } else RemovePropW(h,L"Swatch");
             SetWindowTextW(h,name);
             InvalidateRect(h,nullptr,FALSE);
-        } else if(i==style::Shape) SendMessageW(h,CB_SETCURSEL,value,0);
-        else if(i==style::Separate) settingsui::check(h,value!=0);
+        } else if(i==style::Shape || i==style::Direction) SendMessageW(h,CB_SETCURSEL,value,0);
+        else if(i==style::Separate || style::isSwitch(i)) settingsui::check(h,value!=0);
         else {
             if(SendMessageW(h,TBM_GETPOS,0,0)!=value) SendMessageW(h,TBM_SETPOS,TRUE,value);
             bool pct=i==style::Padding || i==style::Shade || i==style::Tint || i==style::Alpha ||
-                     i==style::Length || i==style::Space || i==style::Strength;
+                     i==style::Length || i==style::Space || i==style::Strength ||
+                     i==style::Shine || i==style::BorderAlpha || i==style::Opacity ||
+                     (i>=style::MenuOpacity && i<=style::MenuRules);
             auto label=value<0?std::wstring(L"Тема"):std::to_wstring(value)+(pct?L"%":L"");
             SetDlgItemTextW(hwnd,id+1,label.c_str());
         }
@@ -5421,14 +5442,66 @@ static void CreateSettingsCenterControls(HWND hwnd) {
         auto spec=style::limits[field];
         slider(page,y,name,6000+2*field,spec.low,spec.high,g_style[field],label);
     };
-    tint(SettingsPanel,117,style::Background,L"Цвет фона");
-    tint(SettingsPanel,166,style::Border,L"Цвет рамки");
-    range(SettingsPanel,215,style::Stroke,L"Толщина рамки");
-    range(SettingsPanel,264,style::Radius,L"Скругление");
-    range(SettingsPanel,313,style::Padding,L"Отступ по краям");
-    range(SettingsPanel,362,style::Shade,L"Интенсивность тени");
-    range(SettingsPanel,411,style::Tint,L"Затемнение акрила");
-    button(SettingsPanel,250,460,584,L"Вернуть оформление панели из темы",6110);
+    // Keep common preset buttons visible while switching groups of controls.
+    for(const int page:{SettingsPanel,SettingsMenu}) {
+        const int base=page==SettingsPanel?6510:6520;
+        button(page,250,109,162,L"Жидкое стекло",base+1);
+        button(page,422,109,134,L"Графит",base+2);
+        button(page,566,109,134,L"Аврора",base+3);
+        button(page,710,109,124,L"Сброс",base);
+    }
+    button(SettingsPanel,250,149,287,L"Фон и стекло",6500);
+    button(SettingsPanel,547,149,287,L"Форма и тень",6501);
+    button(SettingsMenu,250,149,188,L"Цвета",6502);
+    button(SettingsMenu,448,149,188,L"Эффекты",6503);
+    button(SettingsMenu,646,149,188,L"Размеры и вид",6504);
+    button(SettingsMenu,250,457,584,L"Проверить меню",6530);
+    struct SurfaceField { style::Field field; const wchar_t* name; };
+    auto group=[&](int tab,std::initializer_list<SurfaceField> fields) {
+        const int page=tab<2?SettingsPanel:SettingsMenu;
+        auto& controls=c.pageControls[page];
+        const auto first=controls.size();
+        int y=193;
+        for(auto [f,name]:fields) {
+            const int id=6600+2*f;
+            if(f<style::IconSize) {
+                if(style::isColor(f)) tint(page,y,f,name);
+                else range(page,y,f,name);
+            } else if(style::isColor(f)) {
+                CreateSettingsLabel(hwnd,page,name,250,y,221);
+                button(page,480,y,218,L"",id);
+                button(page,710,y,124,L"Сброс",6700+f);
+            } else if(f==style::Direction) {
+                auto list=combo(page,y,name,id);
+                for(auto option:{L"Поперёк панели",L"Вдоль панели",L"По диагонали"}) AddComboOption(list,option);
+            } else if(style::isSwitch(f)) toggle(page,y,name,id,g_style[f]!=0);
+            else {
+                HWND label{};
+                const auto spec=style::limits[f];
+                slider(page,y,name,id,spec.low,spec.high,g_style[f],label);
+            }
+            y+=tab>=2?43:tab==0?38:44;
+        }
+        c.surfaces[tab].assign(controls.begin()+first,controls.end());
+        controls.resize(first);
+    };
+    group(0,{{style::Background,L"Начальный цвет"},{style::EndColor,L"Конечный цвет"},
+             {style::Direction,L"Градиент"},{style::Opacity,L"Непрозрачность фона"},
+             {style::Shine,L"Блик на стекле"},{style::Glass,L"Размывать фон средствами Windows"},
+             {style::TintColor,L"Оттенок акрила"},{style::Tint,L"Плотность акрила"}});
+    group(1,{{style::Radius,L"Скругление"},{style::Padding,L"Отступ по краям"},
+             {style::Border,L"Цвет рамки"},{style::Stroke,L"Толщина рамки"},
+             {style::BorderAlpha,L"Видимость рамки"},{style::ShadowColor,L"Цвет тени панели"},
+             {style::Shade,L"Интенсивность тени"}});
+    group(2,{{style::MenuTop,L"Верх фона"},{style::MenuBottom,L"Низ фона"},
+             {style::MenuText,L"Текст и значки"},{style::MenuHover,L"Подсветка строки"},
+             {style::MenuDanger,L"Команда «Закрыть»"},{style::MenuBorder,L"Рамка"}});
+    group(3,{{style::MenuOpacity,L"Непрозрачность фона"},{style::MenuShine,L"Блик на стекле"},
+             {style::MenuBlur,L"Размывать фон средствами Windows"},{style::MenuBorderAlpha,L"Видимость рамки"},
+             {style::MenuHoverAlpha,L"Сила подсветки"},{style::MenuRules,L"Разделители"}});
+    group(4,{{style::MenuWidth,L"Ширина меню"},{style::MenuRow,L"Высота строки"},
+             {style::MenuFont,L"Размер текста"},{style::MenuRadius,L"Скругление"},
+             {style::MenuIcons,L"Показывать значки"},{style::MenuHeader,L"Показывать заголовок"}});
     HWND shapes=combo(SettingsMarkers,119,L"Вид индикатора",6018);
     for(auto name:{L"Как в теме",L"Точки по числу окон",L"Полоска",L"Скрыть"}) AddComboOption(shapes,name);
     tint(SettingsMarkers,177,style::Marker,L"Цвет индикатора");
@@ -5669,6 +5742,11 @@ static void PreviewAppearance(bool reloadTheme) {
     g_behavior.iconSpacing=gap;
     g_behavior.panelOpacityPercent=value(c.opacityTrack);
     g_behavior.glassEnabled=settingsui::checked(c.glassCheck);
+    if(settingsui::page==SettingsAppearance) {
+        SendDlgItemMessageW(g_settingsHwnd,6600+2*style::Opacity,TBM_SETPOS,TRUE,g_behavior.panelOpacityPercent);
+        SetDlgItemTextW(g_settingsHwnd,6601+2*style::Opacity,(std::to_wstring(g_behavior.panelOpacityPercent)+L"%").c_str());
+        settingsui::check(GetDlgItem(g_settingsHwnd,6600+2*style::Glass),g_behavior.glassEnabled);
+    }
     g_previewChanged=true;
     settingsui::preview.dirty=true;
     if(settingsui::page==SettingsAppearance && g_settingsHwnd) {
@@ -5731,6 +5809,24 @@ static void StyleAction(HWND hwnd,int id) {
     auto& c=g_settingsControls;
     auto& v=g_style.v;
     bool reload=false;
+    if(id>=6500 && id<=6504) {
+        (id<6502?c.panelTab:c.menuTab)=id-6500;
+        ShowSurfaceTab(hwnd,settingsui::page);
+        return;
+    }
+    if(id==6530) {
+        RECT anchor{};
+        GetWindowRect(GetDlgItem(hwnd,id),&anchor);
+        // Preview commands have no application actions attached.
+        TrackDarkDockMenu(hwnd,{anchor,popup::Side::Above},
+            {{1,L"Сделать плеером",true,false,L"\uE8D6"},
+             {2,L"Открыть в новом окне",true,false,L"\uE8A7"},
+             {3,L"Открепить от дока",true,false,L"\uE77A"},
+             {4,L"Заменить значок…",true,false,L"\uEB9F"},
+             {0,L"",false,true},{5,L"Закрыть",true,false,L"\uE711",{},true}},
+             L"Пример меню",g_trayIcon,&g_style);
+        return;
+    }
     if(id==6205) {
         if(!ImportPack(hwnd)) MessageBoxW(hwnd,L"Проверьте имя папки и файлы. Существующий набор нельзя заменить.",L"Импорт значков",MB_ICONWARNING);
         return;
@@ -5776,6 +5872,15 @@ static void StyleAction(HWND hwnd,int id) {
         SendMessageW(c.opacityTrack,TBM_SETPOS,TRUE,next[style::Opacity]);
         settingsui::check(c.glassCheck,next[style::Glass]!=0);
         reload=true;
+    } else if(id>=6510 && id<=6513) {
+        g_style.panelPreset(static_cast<style::Preset>(id-6510));
+        SendMessageW(c.opacityTrack,TBM_SETPOS,TRUE,v[style::Opacity]);
+        settingsui::check(c.glassCheck,v[style::Glass]!=0);
+    } else if(id>=6520 && id<=6523) {
+        g_style.menuPreset(static_cast<style::Preset>(id-6520));
+    } else if(id>=6700 && id<6700+style::Count) {
+        const int f=id-6700;
+        v[f]=style::limits[f].initial;
     } else if(id>=6100 && id<=6103) {
         int f=id-6100;
         v[f]=style::limits[f].initial;
@@ -5784,8 +5889,8 @@ static void StyleAction(HWND hwnd,int id) {
             int group=i<=1?0:i==2?1:i==3?2:i<style::Shape?0:i<style::Separate?1:2;
             if(group==id-6110) v[i]=style::limits[i].initial;
         }
-    } else if(id>=6000 && id<=6006) {
-        int f=(id-6000)/2;
+    } else if((id>=6000 && id<=6006) || (id>=6600 && style::isColor((id-6600)/2))) {
+        int f=(id-(id>=6600?6600:6000))/2;
         static COLORREF palette[16]{};
         CHOOSECOLORW dlg{};
         dlg.lStructSize=sizeof(dlg);
@@ -5796,8 +5901,18 @@ static void StyleAction(HWND hwnd,int id) {
         if(!ChooseColorW(&dlg)) return;
         auto rgb=dlg.rgbResult;
         v[f]=(GetRValue(rgb)<<16)|(GetGValue(rgb)<<8)|GetBValue(rgb);
-        if(f==style::Background && !g_behavior.panelOpacityPercent) SendMessageW(c.opacityTrack,TBM_SETPOS,TRUE,65);
+        if((f==style::Background || f==style::EndColor) && !g_behavior.panelOpacityPercent) SendMessageW(c.opacityTrack,TBM_SETPOS,TRUE,65);
         if(f==style::Border && v[style::Stroke]==0) v[style::Stroke]=1;
+    } else if(id>=6600 && id<6600+2*style::Count) {
+        const int f=(id-6600)/2;
+        if(f==style::Glass) settingsui::check(c.glassCheck,!settingsui::checked(c.glassCheck));
+        else if(style::isSwitch(f)) v[f]=!v[f];
+        else {
+            const int x=static_cast<int>(SendDlgItemMessageW(hwnd,id,f==style::Direction?CB_GETCURSEL:TBM_GETPOS,0,0));
+            if(x<style::limits[f].low || x>style::limits[f].high) return;
+            v[f]=x;
+            if(f==style::Opacity) SendMessageW(c.opacityTrack,TBM_SETPOS,TRUE,x);
+        }
     } else if(id==6018) {
         int n=static_cast<int>(SendDlgItemMessageW(hwnd,id,CB_GETCURSEL,0,0));
         if(n<0 || n>3) return;
@@ -5888,7 +6003,7 @@ static LRESULT CALLBACK SettingsCenterWndProc(HWND hwnd, UINT message, WPARAM wP
                 HWND track=reinterpret_cast<HWND>(lParam);
                 InvalidateRect(track,nullptr,FALSE);
                 int id=GetDlgCtrlID(track);
-                if(id>=6008 && id<=6032) { StyleAction(hwnd,id); return 0; }
+                if((id>=6008 && id<=6032) || (id>=6600 && id<6600+2*style::Count)) { StyleAction(hwnd,id); return 0; }
             }
             UpdateSettingsSliderLabels();
             SetWindowTextW(c.status,L"Есть изменения");
@@ -5925,6 +6040,11 @@ static LRESULT CALLBACK SettingsCenterWndProc(HWND hwnd, UINT message, WPARAM wP
         }
         if(command==SettingsRefreshAppsId && event==BN_CLICKED) {
             PopulatePlayers(SelectedPlayerKey());
+            return 0;
+        }
+        if(command>=6500 && command<6700+style::Count) {
+            if(command==6600+2*style::Direction ? event==CBN_SELCHANGE : event==BN_CLICKED)
+                StyleAction(hwnd,command);
             return 0;
         }
         if(command>=6000 && command<=6206) {

@@ -23,6 +23,9 @@ int main() {
             assert(px(navY(row)+navHeight)<=px(row==pageCount-1?610:navY(row+1)));
         }
     }
+    assert(next(5,1)==12 && next(12,1)==6);
+    for(int row:{6,11}) assert(navY(row)-navY(row-1)-navHeight>=34);
+    assert(bodyY(193+7*38)+36<595 && bodyY(457)+36<595);
     assert(next(2,1)==11 && next(11,1)==3);
     assert(bodyX(250)==272 && bodyX(834)==908);
     assert(bodyY(460)+36<595 && appearanceY(115)>225);

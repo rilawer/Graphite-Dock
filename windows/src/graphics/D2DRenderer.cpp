@@ -232,7 +232,7 @@ HRESULT D2DRenderer::EnsurePanelResources(CachedPanelResources& cache,
                                                 const DockThemeConfig& theme,
                                                 bool horizontalGradient) {
     if (!m_target) return E_UNEXPECTED;
-    const bool unchanged = cache.valid && SameRect(cache.rect, rect) &&
+    const bool unchanged = cache.valid && cache.direction==m_style[style::Direction] && SameRect(cache.rect, rect) &&
         cache.topRadius == topRadius && cache.bottomRadius == bottomRadius &&
         cache.lineWidth == lineWidth && cache.horizontalGradient == horizontalGradient &&
         SameColor(cache.fillStart, theme.fillStartColor) &&
@@ -246,6 +246,7 @@ HRESULT D2DRenderer::EnsurePanelResources(CachedPanelResources& cache,
     next.bottomRadius = bottomRadius;
     next.lineWidth = lineWidth;
     next.horizontalGradient = horizontalGradient;
+    next.direction=m_style[style::Direction];
     next.fillStart = theme.fillStartColor;
     next.fillEnd = theme.fillEndColor;
     next.innerStroke = theme.innerStrokeColor;
@@ -259,11 +260,11 @@ HRESULT D2DRenderer::EnsurePanelResources(CachedPanelResources& cache,
         next.fillStops.GetAddressOf());
     if (FAILED(hr)) return hr;
 
-    const D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES fillGradient = horizontalGradient
-        ? D2D1::LinearGradientBrushProperties(
-            D2D1::Point2F(rect.left, rect.top), D2D1::Point2F(rect.right, rect.top))
-        : D2D1::LinearGradientBrushProperties(
-            D2D1::Point2F(rect.left, rect.top), D2D1::Point2F(rect.left, rect.bottom));
+    const bool across=next.direction==1?!horizontalGradient:horizontalGradient;
+    const auto fillGradient=D2D1::LinearGradientBrushProperties(
+        D2D1::Point2F(rect.left,rect.top),
+        D2D1::Point2F(across || next.direction==2 ? rect.right:rect.left,
+                      !across || next.direction==2 ? rect.bottom:rect.top));
     hr = m_target->CreateLinearGradientBrush(fillGradient, next.fillStops.Get(),
                                               next.fillBrush.GetAddressOf());
     if (FAILED(hr)) return hr;
@@ -629,6 +630,7 @@ void D2DRenderer::ReleaseTargetResources() noexcept {
     for (auto& entry : m_iconCache) entry.second.variants.clear();
     m_solidBrush.Reset();
     m_spotBrush.Reset();
+    m_light.reset();
     m_indicatorGlowBrush.Reset();
     m_indicatorGlowStops.Reset();
     m_hasIndicatorGlowColor = false;
@@ -675,7 +677,7 @@ void D2DRenderer::PaintPanelShadow(const D2D1_RECT_F& rect, float radius, float 
     m_bounds = RECT{static_cast<LONG>(std::lround(rect.left)), static_cast<LONG>(std::lround(rect.top)),
                     static_cast<LONG>(std::lround(rect.right)), static_cast<LONG>(std::lround(rect.bottom))};
     // Separate from the theme opacity so transparent themes can use glass.
-    if (m_glass && SUCCEEDED(SetSolidBrushColor(D2D1_COLOR_F{.041f,.054f,.08f,m_style[style::Tint]*.01f}))) {
+    if (m_glass && SUCCEEDED(SetSolidBrushColor(ToD2DColor(style::color(m_style[style::TintColor]),m_style[style::Tint]*.01f)))) {
         const D2D1_ROUNDED_RECT tint{rect, m_style[style::Radius]<0?8.f*dpi:radius, m_style[style::Radius]<0?8.f*dpi:radius};
         m_target->FillRoundedRectangle(&tint, m_solidBrush.Get());
     }
@@ -683,7 +685,7 @@ void D2DRenderer::PaintPanelShadow(const D2D1_RECT_F& rect, float radius, float 
     for (int i = 4; i > 0; --i) {
         const float spread = i * 1.5f * dpi;
         const float alpha = .011f * (5-i) * opacity * m_style[style::Shade] * .01f;
-        if (FAILED(SetSolidBrushColor(D2D1_COLOR_F{0.f, 0.f, 0.f, alpha}))) continue;
+        if (FAILED(SetSolidBrushColor(ToD2DColor(style::color(m_style[style::ShadowColor]),alpha)))) continue;
         const D2D1_ROUNDED_RECT shadow{
             D2D1::RectF(rect.left-spread, rect.top-spread+2.f*dpi,
                         rect.right+spread, rect.bottom+spread+2.f*dpi),
@@ -805,9 +807,11 @@ bool D2DRenderer::Draw(HDC destinationDc,
     const auto dockRect = D2D1::RectF(panelLeft-extension, static_cast<float>(top),
                                       panelLeft+dockWidth+extension, top+dockHeight);
     PaintPanelShadow(dockRect, topRadius, dpiScale, panelOpacity);
-    if ((panelOpacity > 0.f || ownBorder) && SUCCEEDED(EnsurePanelResources(m_horizontalPanel, dockRect,
+    if ((panelOpacity > 0.f || ownBorder || m_style[style::Shine]>0) && SUCCEEDED(EnsurePanelResources(m_horizontalPanel, dockRect,
             topRadius, bottomRadius, lineWidth, panelTheme, false))) {
         m_target->FillGeometry(m_horizontalPanel.outerGeometry.Get(), m_horizontalPanel.fillBrush.Get());
+        m_light.paint(m_target.Get(),dockRect,dpiScale,m_style[style::Shine]*.01f,false,
+                      m_horizontalPanel.outerGeometry.Get());
         if (lineWidth > 0 && panelTheme.outerStrokeColor.a > 0 &&
             SUCCEEDED(SetSolidBrushColor(ToD2DColor(panelTheme.outerStrokeColor)))) {
             m_target->DrawGeometry(m_horizontalPanel.outerGeometry.Get(), m_solidBrush.Get(),
@@ -1111,9 +1115,11 @@ bool D2DRenderer::DrawVertical(HDC destinationDc,
     m_target->Clear(D2D1_COLOR_F{ 0.0f, 0.0f, 0.0f, 0.0f });
 
     PaintPanelShadow(panelRect, topRadius, dpiScale, panelOpacity);
-    if ((panelOpacity > 0.f || ownBorder) && SUCCEEDED(EnsurePanelResources(m_verticalPanel, panelRect,
+    if ((panelOpacity > 0.f || ownBorder || m_style[style::Shine]>0) && SUCCEEDED(EnsurePanelResources(m_verticalPanel, panelRect,
             topRadius, bottomRadius, lineWidth, panelTheme, true))) {
         m_target->FillGeometry(m_verticalPanel.outerGeometry.Get(), m_verticalPanel.fillBrush.Get());
+        m_light.paint(m_target.Get(),panelRect,dpiScale,m_style[style::Shine]*.01f,true,
+                      m_verticalPanel.outerGeometry.Get());
         if (lineWidth > 0 && panelTheme.outerStrokeColor.a > 0 &&
             SUCCEEDED(SetSolidBrushColor(ToD2DColor(panelTheme.outerStrokeColor)))) {
             m_target->DrawGeometry(m_verticalPanel.outerGeometry.Get(), m_solidBrush.Get(),

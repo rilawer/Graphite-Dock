@@ -1,10 +1,10 @@
 # Graphite Dock for Windows 11
 
-**0.32.0 · Windows 11 x64 · C++20**
+**0.33.0 · Windows 11 x64 · C++20**
 
 A native desktop dock for Windows 11 with live window previews and media controls. 
 
-Version 0.32.0 adds **Наведение** in Settings. Combine icon movement with an independent lighting effect, preview it on the dock and adjust its strength, speed, smoothing, radius and color. The default keeps the previous magnification. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
+Version 0.33.0 adds three independent presets for the dock and its right-click menus. Choose **Панель** or **Меню ПКМ** in Settings to customize gradients, glass reflections, contrast and geometry. Use **Проверить меню** for a safe preview. Existing profiles still load. See the [Russian guide](docs/GUIDE.ru.md) for limitations and diagnostics.
 
 ## Taskbar replacement (experimental)
 

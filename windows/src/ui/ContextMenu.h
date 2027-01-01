@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include "PopupRules.h"
+#include "Style.h"
 
 struct DarkDockMenuEntry {
     UINT command{};
@@ -18,7 +19,7 @@ struct PopupAnchor {
     popup::Side side=popup::Side::Above;
 };
 UINT TrackDarkDockMenu(HWND owner,PopupAnchor anchor,const std::vector<DarkDockMenuEntry>& entries,
-                       const std::wstring& title,HICON icon=nullptr);
+                       const std::wstring& title,HICON icon=nullptr,const style::Style* appearance=nullptr);
 void ShowDockLabel(HWND owner,PopupAnchor anchor,std::uint64_t id,const std::wstring& text);
 void HideDockLabel(bool immediate=false);
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GraphiteDockWindows VERSION 0.32.0 LANGUAGES CXX)
+project(GraphiteDockWindows VERSION 0.33.0 LANGUAGES CXX)
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()

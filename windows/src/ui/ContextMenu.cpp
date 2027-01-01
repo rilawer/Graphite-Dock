@@ -5,6 +5,7 @@
 #include "Scale.h"
 #include "graphics/DockBackBuffer.h"
 #include "graphics/GlassPanel.h"
+#include "graphics/GlassLight.h"
 #include <windowsx.h>
 #include <array>
 #include <cmath>
@@ -29,6 +30,17 @@ struct State {
     DockBackBuffer buffer;
     tray::Painter painter;
     GlassPanel blur;
+    style::Style look;
+    GlassLight light;
+    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> background;
+    bool custom{};
+    int header() const { return look[style::MenuHeader]?48:7; }
+    int rowHeight() const { return look[style::MenuRow]; }
+    void backdrop() {
+        RECT bounds{};
+        if(!label && !offscreen && window && IsWindowVisible(window) && GetWindowRect(window,&bounds))
+            blur.sync(window,bounds,look[style::MenuBlur]!=0,px(look[style::MenuRadius]));
+    }
     ~State() {
         blur.destroy();
         if(icon) DestroyIcon(icon);
@@ -47,8 +59,8 @@ struct State {
         symbol=font(15,FW_NORMAL,graphite::symbols);
     }
     int rowY(int n) const {
-        int y=48;
-        for(int i=0;i<n;++i) y+=rows()[i].separator?9:33;
+        int y=header();
+        for(int i=0;i<n;++i) y+=rows()[i].separator?9:rowHeight();
         return px(y);
     }
     int hit(int x,int y) const {
@@ -62,38 +74,75 @@ struct State {
 State tip;
 std::uint64_t tipId{};
 bool tracking{};
+void menuSurface(State& s,RECT area) {
+    auto& g=s.painter;
+    const auto& v=s.look;
+    const auto b=g.box(area,g.scale*.75f);
+    const float radius=v[style::MenuRadius]*g.scale;
+    const D2D1_ROUNDED_RECT shape{b,radius,radius};
+    if(!s.background) {
+        const D2D1_GRADIENT_STOP stops[]={
+            {0,D2D1::ColorF(static_cast<UINT32>(v[style::MenuTop]))},
+            {1,D2D1::ColorF(static_cast<UINT32>(v[style::MenuBottom]))}};
+        Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> colors;
+        if(SUCCEEDED(g.target->CreateGradientStopCollection(stops,2,colors.GetAddressOf())))
+            g.target->CreateLinearGradientBrush({{0,0},{0,1}},colors.Get(),s.background.GetAddressOf());
+    }
+    const float opacity=v[style::MenuOpacity]*.01f;
+    if(s.background) {
+        s.background->SetStartPoint({0,b.top});
+        s.background->SetEndPoint({0,b.bottom});
+        s.background->SetOpacity(opacity);
+        g.target->FillRoundedRectangle(shape,s.background.Get());
+    } else g.target->FillRoundedRectangle(shape,g.color(v[style::MenuTop],opacity));
+    s.light.paint(g.target.Get(),b,g.scale,v[style::MenuShine]*.01f,false,nullptr,radius);
+    g.target->DrawRoundedRectangle(shape,g.color(v[style::MenuBorder],v[style::MenuBorderAlpha]*.01f),g.scale);
+}
 void paint(State& s,HDC out) {
     RECT area{};GetClientRect(s.window,&area);
     int w=area.right,h=area.bottom;
     auto px=[&](int v){return s.px(v);};
     auto& g=s.painter;
     if(!s.buffer.ensure(w,h) || !g.begin(s.buffer.memoryDc,area,px(96))) return;
-    g.surface(area,s.label?10.f:14.f);
+    const auto& v=s.look;
+    if(s.custom) menuSurface(s,area);
+    else g.surface(area,s.label?10.f:14.f);
     auto rule=[&](int y){
-        g.target->DrawLine({float(px(14)),y+.5f},{float(w-px(14)),y+.5f},g.color(0xffffff,.13f),1);
+        g.target->DrawLine({float(px(14)),y+.5f},{float(w-px(14)),y+.5f},g.color(v[style::MenuText],v[style::MenuRules]*.01f),std::max(1.f,s.scale));
     };
     if(s.label) {
         InflateRect(&area,-px(9),0);
         g.text(area,s.title,13,true);
     } else {
-        RECT icon{px(12),0,px(42),px(44)};
-        if(!g.icon(icon,s.icon,px(24))) g.text(icon,L"\uE8B7",16,false,0xffffff,false,true);
-        g.text({px(49),0,w-px(12),px(44)},s.title,14,true,0xffffff,true);
-        rule(px(44));
+        const int font=v[style::MenuFont];
+        const bool icons=v[style::MenuIcons]!=0;
+        if(v[style::MenuHeader]) {
+            RECT icon{px(12),0,px(42),px(44)};
+            if(icons && !g.icon(icon,s.icon,px(24))) g.text(icon,L"\uE8B7",16,false,v[style::MenuText],false,true);
+            g.text({px(icons?49:16),0,w-px(12),px(44)},s.title,font,true,v[style::MenuText],true);
+            rule(px(44));
+        }
         float amount=s.motion && s.hoverAt?popup::ease(GetTickCount64()-s.hoverAt,popup::hoverMs):1.f;
         for(int i=0;i<int(s.rows().size());++i) {
             const auto& row=s.rows()[i];
             int a=s.rowY(i),b=s.rowY(i+1);
             if(row.separator) {rule((a+b)/2);continue;}
             float light=s.hot==i?amount:s.previous==i?1.f-amount:0.f;
-            if(light>0) g.highlight({px(4),a,w-px(4),b},light,s.pressed==i);
-            UINT32 ink=!row.enabled?0x97979e:row.danger?0xff8480:0xf4f4f6;
-            if(row.glyph) g.text({px(11),a,px(39),b},row.glyph,15,false,ink,false,true);
-            g.text({px(44),a,w-px(row.children.empty()?12:32),b},row.text,14,false,ink,true);
-            if(!row.children.empty()) g.text({w-px(32),a,w-px(8),b},L"\uE76C",14,false,ink,false,true);
+            if(light>0) {
+                const float rad=std::min(9,v[style::MenuRadius])*s.scale;
+                const float strength=std::min(1.f,v[style::MenuHoverAlpha]*(s.pressed==i?.018f:.01f));
+                g.target->FillRoundedRectangle({g.box({px(4),a,w-px(4),b},2*s.scale),rad,rad},
+                    g.color(v[style::MenuHover],strength*light));
+            }
+            const UINT32 ink=row.danger?v[style::MenuDanger]:v[style::MenuText];
+            g.opacity=row.enabled?1.f:.55f;
+            if(icons && row.glyph) g.text({px(11),a,px(39),b},row.glyph,font+1,false,ink,false,true);
+            g.text({px(icons?44:16),a,w-px(row.children.empty()?12:32),b},row.text,font,false,ink,true);
+            if(!row.children.empty()) g.text({w-px(32),a,w-px(8),b},L"\uE76C",font,false,ink,false,true);
+            g.opacity=1.f;
         }
     }
-    if(!g.finish()) return;
+    if(!g.finish()) {s.light.reset();s.background.Reset();return;}
     if(s.offscreen) {if(out) BitBlt(out,0,0,w,h,s.buffer.memoryDc,0,0,SRCCOPY);return;}
     POINT zero{};SIZE extent{w,h};
     BLENDFUNCTION blend{AC_SRC_OVER,0,static_cast<BYTE>(255*s.opacity),AC_SRC_ALPHA};
@@ -105,7 +154,7 @@ void place(State& s) {
     if(!GetMonitorInfoW(MonitorFromRect(&a,MONITOR_DEFAULTTONEAREST),&mi))
         SystemParametersInfoW(SPI_GETWORKAREA,0,&mi.rcWork,0);
     const RECT work=mi.rcWork;
-    int width=s.px(266),height=s.rowY(static_cast<int>(s.rows().size()))+s.px(6);
+    int width=s.px(s.look[style::MenuWidth]),height=s.rowY(static_cast<int>(s.rows().size()))+s.px(6);
     if(s.label) {
         HDC dc=GetDC(s.window); auto old=SelectObject(dc,s.bold);
         SIZE size{}; GetTextExtentPoint32W(dc,s.title.c_str(),static_cast<int>(s.title.size()),&size);
@@ -117,6 +166,7 @@ void place(State& s) {
         {a.left,a.top,a.right,a.bottom},s.anchor.side,width,height,gap);
     width=r.right-r.left; height=r.bottom-r.top;
     SetWindowPos(s.window,HWND_TOPMOST,r.left,r.top,width,height,SWP_NOACTIVATE|SWP_NOOWNERZORDER);
+    s.backdrop();
     InvalidateRect(s.window,nullptr,FALSE);
 }
 void alpha(State& s,float value) {
@@ -267,7 +317,12 @@ bool create(State& s,HWND owner) {
     MONITORINFO mi{sizeof(mi)};
     if(GetMonitorInfoW(MonitorFromRect(&s.anchor.area,MONITOR_DEFAULTTONEAREST),&mi)) {
         const auto area=mi.rcWork;
-        s.scale=std::min({s.scale,(area.right-area.left)/308.f,(area.bottom-area.top)/380.f});
+        // Fit the tallest submenu as well as the root, before mapping mouse hits.
+        int rows=static_cast<int>(s.root.size());
+        for(const auto& item:s.root) rows=std::max(rows,static_cast<int>(item.children.size())+2);
+        const float needed=static_cast<float>(std::max(380,s.header()+rows*s.rowHeight()+24));
+        const float width=static_cast<float>(std::max(308,s.look[style::MenuWidth]+16));
+        s.scale=std::min({s.scale,(area.right-area.left)/width,(area.bottom-area.top)/needed});
     }
     s.motion=graphite::animations();s.done=false;s.closing=false;
     s.painter.images.clear();s.fonts();place(s);
@@ -276,16 +331,22 @@ bool create(State& s,HWND owner) {
     alpha(s,s.motion && SetTimer(window,animation,15,nullptr)?.12f:1.f);
     ShowWindow(window,s.label?SW_SHOWNOACTIVATE:SW_SHOWNORMAL);
     UpdateWindow(window);
+    s.backdrop();
     return true;
 }
 }
 
 UINT TrackDarkDockMenu(HWND owner,PopupAnchor anchor,const Entries& entries,
-                       const std::wstring& title,HICON icon) {
+                       const std::wstring& title,HICON icon,const style::Style* appearance) {
     if(entries.empty() || tracking) return 0;
     HideDockLabel(true);
     State s;
     s.root=entries;s.anchor=anchor;s.title=title;
+    if(appearance) {
+        s.look=*appearance;
+        for(int i=style::MenuTop;i<style::Count;++i)
+            if(s.look.v[i]!=style::limits[i].initial) s.custom=true;
+    }
     if(icon) s.icon=CopyIcon(icon);
     tracking=true;
     if(!create(s,owner)) { tracking=false;return 0; }
@@ -331,6 +392,16 @@ void ShowDockLabel(HWND owner,PopupAnchor anchor,std::uint64_t id,const std::wst
 bool ExerciseHiddenPopup() {
     State s;
     s.offscreen=true;
+    static int cycle{};
+    int variant=cycle++%5;
+    s.custom=variant!=0;
+    if(variant<=3) s.look.menuPreset(static_cast<style::Preset>(variant));
+    else {
+        s.look.v[style::MenuHeader]=s.look.v[style::MenuIcons]=0;
+        s.look.v[style::MenuRow]=52;
+        s.look.v[style::MenuFont]=20;
+        s.look.v[style::MenuWidth]=420;
+    }
     s.root={{0,L"Настройки",true,false,L"\uE713",{{42,L"Оформление"}}},
             {44,L"Открыть в новом окне",true,false,L"\uE8A7"},
             {0,L"",false,true},{43,L"Закрыть",true,false,L"\uE711",{},true}};
@@ -346,12 +417,15 @@ bool ExerciseHiddenPopup() {
     };
     auto key=[&](WPARAM k){SendMessageW(hwnd,WM_KEYDOWN,k,0);};
     render();
-    static bool exported{};
+    static bool saved[5]{};
+    auto& exported=saved[variant];
+    ok=ok && s.hit(s.px(18),s.rowY(1)+1)==1 && s.hit(s.px(18),s.rowY(2)+1)==-1;
     if(!exported) {
         GdiFlush();
         if(!s.buffer.pixels) { DestroyWindow(hwnd);return false; }
         const int w=s.buffer.width,h=s.buffer.height;
-        std::ofstream frame("tray-menu-"+std::to_string(w)+"x"+std::to_string(h)+".bgra",std::ios::binary);
+        const std::string prefix=variant?"tray-style"+std::to_string(variant)+"-":"tray-menu-";
+        std::ofstream frame(prefix+std::to_string(w)+"x"+std::to_string(h)+".bgra",std::ios::binary);
         frame.write(static_cast<const char*>(s.buffer.pixels),w*h*4);
         exported=frame.good();
         const auto* alpha=static_cast<const unsigned char*>(s.buffer.pixels)+3;

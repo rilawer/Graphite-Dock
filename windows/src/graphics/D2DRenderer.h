@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "MenuMotion.h"
 #include "Hover.h"
+#include "GlassLight.h"
 #include "Style.h"
 #include <d2d1.h>
 #include <dxgiformat.h>
@@ -93,6 +94,7 @@ private:
                     int size,int iconSize,DockEdge edge,float weight);
     motion::Layout m_layout{};
     style::Style m_style;
+    GlassLight m_light;
     void PaintMarker(float x,float y,float scale,float alpha,ThemeColor color,bool vertical,UINT count);
     bool m_glass{};
     RECT m_bounds{};
@@ -126,6 +128,7 @@ private:
         float bottomRadius{};
         int lineWidth{};
         bool horizontalGradient{};
+        int direction{};
         ThemeColor fillStart{};
         ThemeColor fillEnd{};
         ThemeColor innerStroke{};

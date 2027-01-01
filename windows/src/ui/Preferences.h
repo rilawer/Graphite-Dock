@@ -28,10 +28,10 @@ inline Choice decode(const std::string& line) {
     return v;
 }
 inline constexpr int width=960,height=684,rail=220;
-inline constexpr std::array<int,12> order{0,5,6,7,8,1,2,11,3,10,9,4};
+inline constexpr std::array<int,13> order{0,5,12,6,7,8,1,2,11,3,10,9,4};
 constexpr int pageCount=static_cast<int>(order.size());
-constexpr int navHeight=36;
-constexpr int navY(int row) { return 96+37*row+(row>=5?34:0)+(row>=10?34:0); }
+constexpr int navHeight=33;
+constexpr int navY(int row) { return 96+34*row+(row>=6?34:0)+(row>=11?34:0); }
 constexpr int rowOf(int page) {
     for(int i=0;i<pageCount;++i) if(order[i]==page) return i;
     return 0;
